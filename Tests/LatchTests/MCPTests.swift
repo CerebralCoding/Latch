@@ -1083,7 +1083,8 @@ private func jobID(_ response: MCPValue) throws -> String {
     let properties = try #require(tools[1]["inputSchema"]?["properties"]?.object)
     #expect(
         Set(properties.keys) == [
-            "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "input", "columns",
+            "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "benchmark", "input",
+            "columns",
             "rows", "checkpoints", "classification", "scopeToken", "owner", "sessionID",
         ])
     #expect(try client.request("unknown")["error"]?["code"] == -32601)
@@ -1103,7 +1104,7 @@ private func jobID(_ response: MCPValue) throws -> String {
         #expect(plan.requirements.cpuCores == 12)
         #expect(plan.requirements.memoryMiB == 8192)
         #expect(!plan.requirements.measurement)
-        #expect(plan.requirements.temperatureGuard == TemperatureGuard(maxCPU: 85, maxGPU: 80, cooldown: 0))
+        #expect(plan.requirements.temperatureGuard == nil)
         #expect(plan.admissionTimeout == nil)
     }
     let measurement = TaskPlanner.plan(arguments: ["build"], measurement: true, cpuCount: 12, memoryMiB: 32768)

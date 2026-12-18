@@ -50,7 +50,8 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     state.sensors = ordinarySensors(uptime: 11)
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == nil)
     state.sensors?.cpuTemperature = 90
-    #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) != nil)
+    state.sensors?.gpuTemperature = 88
+    #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == nil)
     state.sensors = ordinarySensors(uptime: 11)
     state.sensors?.memoryAvailableMiB = 4000
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == "insufficient memory headroom")
@@ -79,7 +80,23 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == "waiting for fresh sensors")
     state.sensors = ordinarySensors()
     state.sensors?.cpuTemperature = nil
-    #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) != nil)
+    #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == nil)
+    var bench = ScheduledTask(
+        id: UUID().uuidString, name: "bench", pid: 0, arguments: ["bench"],
+        requirements: TaskPlanner.plan(arguments: ["bench"], measurement: true, cpuCount: 8, memoryMiB: 32000)
+            .requirements)
+    var quietSensors = ordinarySensors()
+    quietSensors.cpuActive = 0
+    quietSensors.busiestCore = 0
+    quietSensors.cpuTemperature = 40
+    quietSensors.gpuTemperature = 40
+    bench.coolSince = 0
+    var benchState = SchedulerState(tasks: [bench], sensors: quietSensors, quietSince: 0)
+    #expect(SchedulingPolicy.reason(for: bench, in: benchState, now: 10) == nil)
+    benchState.sensors?.cpuTemperature = nil
+    #expect(SchedulingPolicy.reason(for: bench, in: benchState, now: 10) == "CPU/GPU temperature sensors unavailable")
+    benchState.sensors?.cpuTemperature = 90
+    #expect(SchedulingPolicy.reason(for: bench, in: benchState, now: 10)?.hasPrefix("temperature guard:") == true)
     state.sensors = ordinarySensors()
     state.sensors?.cpuActive = 0.9
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == "background CPU load")
@@ -95,10 +112,24 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     var values = try #require(arguments.object)
     values["measurement"] = true
     #expect(try MCPSubmission(.object(values)).classification == .sensitive)
+    values["benchmark"] = false
+    #expect(try MCPSubmission(.object(values)).measurement)
+    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
     values.removeValue(forKey: "measurement")
+    values["benchmark"] = true
+    #expect(try MCPSubmission(.object(values)).measurement)
+    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
+    values["benchmark"] = "true"
+    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
+    values["benchmark"] = 1
+    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
+    values["benchmark"] = .null
+    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
+    values["benchmark"] = false
     values["checkpoints"] = true
     #expect(try MCPSubmission(.object(values)).measurement)
     #expect(try MCPSubmission(.object(values)).classification == .sensitive)
+    values.removeValue(forKey: "benchmark")
     values["classification"] = "swiftpm"
     #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
     values["classification"] = nil

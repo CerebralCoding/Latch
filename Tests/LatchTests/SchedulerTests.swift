@@ -28,9 +28,19 @@ private func task(_ mode: TaskRequirements.Mode = .batch, cores: Int = 1, gpu: B
         options.requirements
             == TaskRequirements(
                 mode: .batch, cpuCores: 2, memoryMiB: 4096, gpu: true, bandwidth: true,
-                temperatureGuard: TemperatureGuard()))
+                temperatureGuard: nil))
     #expect(options.childArguments == ["model", "--gpu"])
-    #expect(try Options(arguments: ["schedule", "--", "true"]).requirements.mode == .isolated)
+    let defaultIsolated = try Options(arguments: ["schedule", "--", "true"])
+    #expect(defaultIsolated.requirements.mode == .isolated)
+    #expect(defaultIsolated.requirements.temperatureGuard == nil)
+    #expect(!defaultIsolated.requirements.measurement)
+    let benchmarked = try Options(arguments: ["schedule", "--benchmark", "--", "true"])
+    #expect(benchmarked.requirements.mode == .isolated)
+    #expect(benchmarked.requirements.measurement)
+    #expect(benchmarked.requirements.temperatureGuard == TemperatureGuard())
+    #expect(throws: LatchError.self) {
+        try Options(arguments: ["schedule", "--mode", "batch", "--benchmark", "--", "true"])
+    }
 }
 
 @Test(arguments: [
