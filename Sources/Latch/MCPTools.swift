@@ -2,7 +2,7 @@ import Foundation
 
 enum MCPTools {
     static let classificationGuidance = """
-        Would concurrent unrelated work invalidate the result, or merely make it finish later? Explicitly choose ordinary with measurement=false when it would merely finish later: independent builds, CPU/GPU correctness tests, numerical parity, and model-quality evaluations can overlap. Using Metal, running inference, long duration, or serializing tests inside one process does not require machine-wide exclusivity. Choose sensitive only for a concrete conflict requiring exclusive execution, such as shared mutable fixtures or a fixed port; serialize your own conflicting operations without reserving the whole Mac when possible. Performance results invalidated by overlap require measurement=true. Latch owns capacity and thermal decisions; do not request sensitive just because work is expensive. Omitted classification defaults conservatively to sensitive. Measurements and checkpoints always force exclusive admission with cooling and a quiet window; sensitive non-measurement work has thermal guards without a measurement cooldown or quiet window.
+        Would concurrent unrelated work invalidate the result, or merely make it finish later? Explicitly choose ordinary with measurement=false when it would merely finish later: independent builds, CPU/GPU correctness tests, numerical parity, and model-quality evaluations can overlap. Using Metal, running inference, long duration, or serializing tests inside one process does not require machine-wide exclusivity. Choose sensitive only for a concrete conflict requiring exclusive execution, such as shared mutable fixtures or a fixed port; serialize your own conflicting operations without reserving the whole Mac when possible. Performance results invalidated by overlap require measurement=true (or benchmark=true). Latch owns capacity and thermal decisions; do not request sensitive just because work is expensive. Omitted classification defaults conservatively to sensitive. Measurements and checkpoints always force exclusive admission with cooling and a quiet window; non-measurement work has no temperature guard or quiet window.
         """
 
     static let pendingGuidance = """
@@ -43,7 +43,8 @@ enum MCPTools {
         """
 
     static let submissionKeys: Set<String> = [
-        "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "benchmark", "input", "columns", "rows",
+        "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "benchmark", "input",
+        "columns", "rows",
         "checkpoints", "classification", "owner", "sessionID",
     ]
 
@@ -97,7 +98,7 @@ enum MCPTools {
                 "benchmark": [
                     "type": "boolean", "default": false,
                     "description":
-                        "Alias for measurement. Set true only for performance benchmarks that require thermal cooling and exclusive quiet-window admission. When false (the default), temperature guards are disabled so builds, tests, and ordinary jobs admit without waiting for the machine to cool.",
+                        "Alias for measurement. Enables exclusive quiet-window admission and temperature guard for performance benchmarks.",
                 ],
                 "classification": [
                     "type": "string", "enum": ["ordinary", "sensitive"], "default": "sensitive",

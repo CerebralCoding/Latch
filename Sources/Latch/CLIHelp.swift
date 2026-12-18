@@ -159,19 +159,20 @@ enum CLIHelp {
                 """
         case .run:
             return """
-                Usage: latch run [--file PATH] [--shared] [--owner NAME] [--session ID]
+                Usage: latch run [--file PATH] [--shared] [--benchmark] [--owner NAME] [--session ID]
                        [--timeout SECONDS | --no-wait] [--stall-timeout SECONDS] -- COMMAND [ARG...]
-                run queues the command through the running scheduler with FIFO admission and thermal guards.
+                run queues the command through the running scheduler with FIFO admission.
                 --shared permits shared work while excluding exclusive work.
+                --benchmark enables exclusive measurement admission with quiet window and CPU/GPU <=55°C for 5 seconds.
                 --owner and --session label the job (1–128 bytes each) in list, view, and tui;
                 full labels appear in view --verbose, TUI job details, and list/view --json.
                 LATCH_OWNER and LATCH_SESSION_ID supply them when the flags are absent (a malformed variable is
                 ignored with a warning). Labels are not authentication.
-                Defaults: 1 CPU core, 512 MiB, CPU <=85°C, GPU <=80°C; no measurement quiet window.
+                Defaults: 1 CPU core, 512 MiB, no temperature guard or measurement quiet window.
                 --stall-timeout ends the job as unsatisfiable (exit 73) when memory that no Latch job holds stays
                 short for that long (default 300 seconds, 0 waits indefinitely).
                 Operator clear and stop apply to run jobs, including their workload process groups.
-                Use schedule for measurements or explicit resource and temperature requirements.
+                Use schedule for explicit resource and temperature requirements.
                 Latch options precede --. All following arguments belong to COMMAND, including its flags.
                 Command arguments, streams, signals, and exit status are preserved. Do not nest latches.
                 \(file)
@@ -201,7 +202,7 @@ enum CLIHelp {
                 Defaults: isolated, 1 CPU core, 512 MiB, no temperature guard unless --benchmark or explicit limits are set.
                 With --benchmark: enables measurement quiet window and CPU/GPU <=55°C for 5 seconds.
                 Operators declare peak resources and match command worker limits. Reservations are advisory.
-                Batch work may overlap within capacity. Isolated work also requires a quiet window.
+                Batch work may overlap within capacity. --benchmark also requires a quiet window.
                 FIFO prevents newer jobs overtaking an older blocked ticket. Runtime is never limited.
                 Missing/stale sensors block admission. Temperature limits: 1–125°C; cooldown: 0–3600s.
                 --owner and --session label the job (1–128 bytes each) in list, view, and tui;

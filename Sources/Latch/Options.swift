@@ -13,7 +13,6 @@ struct Options {
     var command: Command
     var file: String?
     var shared = false
-    var benchmark = false
     var timeout: Double?
     var childArguments: [String] = []
     var taskName: String?
@@ -97,6 +96,7 @@ struct Options {
             "--max-cpu-temp", "--max-gpu-temp", "--cooldown", "--interval", "--owner", "--session", "--stall-timeout",
         ]
         var seen: Set<String> = []
+        var benchmark = false
         var operandsOnly = false
         while index < arguments.count {
             let raw = arguments[index]
@@ -171,8 +171,8 @@ struct Options {
                 }
                 shared = true
             case "--benchmark":
-                guard [.run, .schedule, .guard].contains(command), !benchmark else {
-                    throw LatchError("--benchmark may be specified once for run, schedule, or guard")
+                guard [.run, .schedule, .guard].contains(command) else {
+                    throw LatchError("--benchmark is only valid for run, schedule, or guard")
                 }
                 benchmark = true
             case "--timeout":
@@ -283,16 +283,10 @@ struct Options {
             throw LatchError("prioritize requires one queued job ID from latch list")
         }
         if command == .run {
-            requirements.mode = shared ? .batch : .isolated
-            if benchmark {
-                guard !shared else {
-                    throw LatchError("--benchmark cannot be combined with --shared")
-                }
-                requirements.measurement = true
-                requirements.temperatureGuard = requirements.temperatureGuard ?? TemperatureGuard()
-            } else {
-                requirements.measurement = false
+            guard !(benchmark && shared) else {
+                throw LatchError("--benchmark cannot be combined with --shared")
             }
+            requirements.mode = shared ? .batch : .isolated
         }
         if [.run, .schedule, .guard].contains(command) {
             // An empty variable counts as unset, so `LATCH_OWNER= latch ...` clears an exported value. A label is
@@ -306,11 +300,9 @@ struct Options {
                     warnings.append("ignoring \(name): it must contain 1–128 bytes")
                 }
             }
-            if command != .run {
-                requirements.measurement = benchmark
-                if benchmark && requirements.temperatureGuard == nil {
-                    requirements.temperatureGuard = TemperatureGuard()
-                }
+            requirements.measurement = benchmark
+            if benchmark, requirements.temperatureGuard == nil {
+                requirements.temperatureGuard = TemperatureGuard()
             }
             try requirements.validate()
         }

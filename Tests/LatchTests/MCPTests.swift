@@ -1083,7 +1083,8 @@ private func jobID(_ response: MCPValue) throws -> String {
     let properties = try #require(tools[1]["inputSchema"]?["properties"]?.object)
     #expect(
         Set(properties.keys) == [
-            "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "benchmark", "input", "columns",
+            "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "benchmark", "input",
+            "columns",
             "rows", "checkpoints", "classification", "scopeToken", "owner", "sessionID",
         ])
     #expect(try client.request("unknown")["error"]?["code"] == -32601)

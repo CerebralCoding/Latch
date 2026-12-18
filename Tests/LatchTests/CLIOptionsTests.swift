@@ -68,4 +68,47 @@ import Testing
     #expect(!status.contains("--shared"))
     #expect(!status.contains("--timeout"))
     #expect(CLIHelp.text(for: .run).contains("-- COMMAND [ARG...]"))
+    #expect(CLIHelp.text(for: .run).contains("--benchmark"))
+}
+
+@Test func `benchmark flag enables measurement and temperature guard only when requested`() throws {
+    let plainRun = try Options(arguments: ["run", "--", "tool"])
+    #expect(!plainRun.requirements.measurement)
+    #expect(plainRun.requirements.temperatureGuard == nil)
+    #expect(plainRun.requirements.mode == .isolated)
+
+    let benchRun = try Options(arguments: ["run", "--benchmark", "--", "tool"])
+    #expect(benchRun.requirements.measurement)
+    #expect(benchRun.requirements.temperatureGuard == TemperatureGuard())
+    #expect(benchRun.requirements.mode == .isolated)
+
+    let plainGuard = try Options(arguments: ["guard"])
+    #expect(!plainGuard.requirements.measurement)
+    #expect(plainGuard.requirements.temperatureGuard == nil)
+
+    let benchGuard = try Options(arguments: ["guard", "--benchmark"])
+    #expect(benchGuard.requirements.measurement)
+    #expect(benchGuard.requirements.temperatureGuard == TemperatureGuard())
+
+    let benchThenCustom = try Options(
+        arguments: ["schedule", "--benchmark", "--max-cpu-temp", "70", "--", "tool"])
+    #expect(benchThenCustom.requirements.measurement)
+    #expect(benchThenCustom.requirements.temperatureGuard == TemperatureGuard(maxCPU: 70))
+
+    let customThenBench = try Options(
+        arguments: ["schedule", "--max-cpu-temp", "70", "--benchmark", "--", "tool"])
+    #expect(customThenBench.requirements.measurement)
+    #expect(customThenBench.requirements.temperatureGuard == TemperatureGuard(maxCPU: 70))
+
+    for invalid in [
+        ["run", "--shared", "--benchmark", "--", "tool"],
+        ["run", "--benchmark=true", "--", "tool"],
+        ["run", "--benchmark", "--benchmark", "--", "tool"],
+        ["guard", "--mode", "batch", "--benchmark"],
+        ["wait", "--benchmark"],
+        ["view", "--benchmark"],
+        ["list", "--benchmark"],
+    ] {
+        #expect(throws: LatchError.self) { try Options(arguments: invalid) }
+    }
 }
