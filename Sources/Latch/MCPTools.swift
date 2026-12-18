@@ -43,7 +43,7 @@ enum MCPTools {
         """
 
     static let submissionKeys: Set<String> = [
-        "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "input", "columns", "rows",
+        "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "benchmark", "input", "columns", "rows",
         "checkpoints", "classification", "owner", "sessionID",
     ]
 
@@ -93,6 +93,11 @@ enum MCPTools {
                     "type": "boolean", "default": false,
                     "description":
                         "True only for machine-performance measurements: latency, throughput, resource consumption, or profiling. Correctness, accuracy, loss, and model-quality evaluations use false, even if called benchmarks. Incidental timing is not a performance measurement. True forces sensitive exclusive execution, cooling, and a quiet window regardless of classification.",
+                ],
+                "benchmark": [
+                    "type": "boolean", "default": false,
+                    "description":
+                        "Alias for measurement. Set true only for performance benchmarks that require thermal cooling and exclusive quiet-window admission. When false (the default), temperature guards are disabled so builds, tests, and ordinary jobs admit without waiting for the machine to cool.",
                 ],
                 "classification": [
                     "type": "string", "enum": ["ordinary", "sensitive"], "default": "sensitive",
@@ -253,9 +258,10 @@ struct MCPSubmission: Codable, Equatable {
         guard arguments.reduce(0, { $0 + $1.utf8.count }) <= 65536 else {
             throw MCPFailure.invalid("arguments exceed 64 KiB")
         }
-        measurement = try input.flag("measurement")
+        let measurementFlag = try input.flag("measurement")
+        let benchmarkFlag = try input.flag("benchmark")
         checkpoints = try input.flag("checkpoints")
-        if checkpoints { measurement = true }
+        measurement = measurementFlag || benchmarkFlag || checkpoints
         guard let declared = Classification(rawValue: try input.text("classification", default: "sensitive")) else {
             throw MCPFailure.invalid("classification must be ordinary or sensitive")
         }

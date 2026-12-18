@@ -13,6 +13,7 @@ struct Options {
     var command: Command
     var file: String?
     var shared = false
+    var benchmark = false
     var timeout: Double?
     var childArguments: [String] = []
     var taskName: String?
@@ -76,9 +77,6 @@ struct Options {
             throw LatchError("unknown command '\(first)'; see latch --help")
         }
         self.command = command
-        if command == .schedule || command == .guard {
-            requirements.temperatureGuard = TemperatureGuard()
-        }
         var index = 1
         if command == .service {
             if arguments.count > 1, ["--help", "-h"].contains(arguments[1]) {
@@ -172,6 +170,11 @@ struct Options {
                     throw LatchError("--shared may be specified once for run")
                 }
                 shared = true
+            case "--benchmark":
+                guard [.run, .schedule, .guard].contains(command), !benchmark else {
+                    throw LatchError("--benchmark may be specified once for run, schedule, or guard")
+                }
+                benchmark = true
             case "--timeout":
                 let text = try optionValue()
                 guard [.run, .wait, .schedule, .guard, .update, .rollback].contains(command), timeout == nil,
@@ -253,6 +256,9 @@ struct Options {
                 else {
                     throw LatchError("\(argument) requires a finite number for schedule or guard")
                 }
+                if requirements.temperatureGuard == nil {
+                    requirements.temperatureGuard = TemperatureGuard()
+                }
                 if argument == "--max-cpu-temp" {
                     requirements.temperatureGuard?.maxCPU = value
                 }
@@ -278,7 +284,15 @@ struct Options {
         }
         if command == .run {
             requirements.mode = shared ? .batch : .isolated
-            requirements.temperatureGuard = TemperatureGuard(maxCPU: 85, maxGPU: 80, cooldown: 0)
+            if benchmark {
+                guard !shared else {
+                    throw LatchError("--benchmark cannot be combined with --shared")
+                }
+                requirements.measurement = true
+                requirements.temperatureGuard = requirements.temperatureGuard ?? TemperatureGuard()
+            } else {
+                requirements.measurement = false
+            }
         }
         if [.run, .schedule, .guard].contains(command) {
             // An empty variable counts as unset, so `LATCH_OWNER= latch ...` clears an exported value. A label is
@@ -292,8 +306,12 @@ struct Options {
                     warnings.append("ignoring \(name): it must contain 1–128 bytes")
                 }
             }
-            requirements.measurement = requirements.mode == .isolated
-            if command == .run { requirements.measurement = false }
+            if command != .run {
+                requirements.measurement = benchmark
+                if benchmark && requirements.temperatureGuard == nil {
+                    requirements.temperatureGuard = TemperatureGuard()
+                }
+            }
             try requirements.validate()
         }
     }

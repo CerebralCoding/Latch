@@ -49,8 +49,10 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == "waiting for sensors after ordinary admission")
     state.sensors = ordinarySensors(uptime: 11)
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == nil)
+    // Non-benchmark ordinary work admits regardless of CPU/GPU temperature while thermalState is nominal.
     state.sensors?.cpuTemperature = 90
-    #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) != nil)
+    state.sensors?.gpuTemperature = 88
+    #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == nil)
     state.sensors = ordinarySensors(uptime: 11)
     state.sensors?.memoryAvailableMiB = 4000
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == "insufficient memory headroom")
@@ -79,7 +81,16 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == "waiting for fresh sensors")
     state.sensors = ordinarySensors()
     state.sensors?.cpuTemperature = nil
-    #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) != nil)
+    #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == nil)
+    // A benchmark task retains the temperature guard and blocks when sensors are warm or missing.
+    var bench = ScheduledTask(
+        id: UUID().uuidString, name: "bench", pid: 0, arguments: ["bench"],
+        requirements: TaskPlanner.plan(arguments: ["bench"], measurement: true, cpuCount: 8, memoryMiB: 32000).requirements)
+    #expect(SchedulingPolicy.reason(for: bench, in: SchedulerState(tasks: [bench], sensors: state.sensors), now: 10) != nil)
+    state.sensors = ordinarySensors()
+    state.sensors?.cpuTemperature = 90
+    bench.coolSince = 10
+    #expect(SchedulingPolicy.reason(for: bench, in: SchedulerState(tasks: [bench], sensors: state.sensors), now: 10) != nil)
     state.sensors = ordinarySensors()
     state.sensors?.cpuActive = 0.9
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == "background CPU load")
@@ -96,6 +107,10 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     values["measurement"] = true
     #expect(try MCPSubmission(.object(values)).classification == .sensitive)
     values.removeValue(forKey: "measurement")
+    values["benchmark"] = true
+    #expect(try MCPSubmission(.object(values)).measurement)
+    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
+    values.removeValue(forKey: "benchmark")
     values["checkpoints"] = true
     #expect(try MCPSubmission(.object(values)).measurement)
     #expect(try MCPSubmission(.object(values)).classification == .sensitive)

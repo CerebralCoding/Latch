@@ -193,12 +193,13 @@ enum CLIHelp {
         case .schedule, .guard:
             return """
                 Usage: latch \(command.rawValue) [--file PATH] [--name NAME] [--owner NAME] [--session ID]
-                       [--mode isolated|batch]
+                       [--mode isolated|batch] [--benchmark]
                        [--cpu CORES] [--memory-mib MIB]\(command == .schedule ? " [--gpu] [--io] [--bandwidth]" : "")
                        [--max-cpu-temp C] [--max-gpu-temp C] [--cooldown SECONDS]
                        [--standalone] [--timeout SECONDS | --no-wait] [--stall-timeout SECONDS]\(command == .schedule ? " -- COMMAND [ARG...]" : "")
                 \(command == .schedule ? "Queue and protect the full foreground command. Finite work only." : "Wait, print an admitted JSON snapshot, and release; protects no subsequent work.")
-                Defaults: isolated, 1 CPU core, 512 MiB, CPU/GPU <=55°C for 5 seconds.
+                Defaults: isolated, 1 CPU core, 512 MiB, no temperature guard unless --benchmark or explicit limits are set.
+                With --benchmark: enables measurement quiet window and CPU/GPU <=55°C for 5 seconds.
                 Operators declare peak resources and match command worker limits. Reservations are advisory.
                 Batch work may overlap within capacity. Isolated work also requires a quiet window.
                 FIFO prevents newer jobs overtaking an older blocked ticket. Runtime is never limited.

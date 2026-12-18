@@ -13,10 +13,10 @@ enum TaskPlanner {
         cpuCount: Int = MachineCapacity.machine.cpuCores,
         memoryMiB: Int = MachineCapacity.machine.memoryMiB
     ) -> TaskPlan {
-        let guardrail =
+        let guardrail: TemperatureGuard? =
             measurement
             ? TemperatureGuard(maxCPU: 50, maxGPU: 50, cooldown: 10)
-            : TemperatureGuard(maxCPU: 85, maxGPU: 80, cooldown: 0)
+            : nil
         let ordinary = !measurement && classification == .ordinary
         return TaskPlan(
             arguments: arguments,
