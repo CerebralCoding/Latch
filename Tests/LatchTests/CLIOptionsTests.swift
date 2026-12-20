@@ -100,11 +100,21 @@ import Testing
     #expect(customThenBench.requirements.measurement)
     #expect(customThenBench.requirements.temperatureGuard == TemperatureGuard(maxCPU: 70))
 
+    let batchWithTemp = try Options(
+        arguments: ["schedule", "--mode", "batch", "--max-cpu-temp", "105", "--max-gpu-temp", "105", "--", "tool"])
+    #expect(!batchWithTemp.requirements.measurement)
+    #expect(batchWithTemp.requirements.temperatureGuard == TemperatureGuard(maxCPU: 105, maxGPU: 105))
+
     for invalid in [
         ["run", "--shared", "--benchmark", "--", "tool"],
         ["run", "--benchmark=true", "--", "tool"],
         ["run", "--benchmark", "--benchmark", "--", "tool"],
         ["guard", "--mode", "batch", "--benchmark"],
+        ["schedule", "--max-cpu-temp", "50", "--", "tool"],
+        ["schedule", "--mode", "isolated", "--max-gpu-temp", "50", "--", "tool"],
+        ["schedule", "--cooldown", "10", "--", "tool"],
+        ["guard", "--max-cpu-temp", "50"],
+        ["guard", "--cooldown", "10"],
         ["wait", "--benchmark"],
         ["view", "--benchmark"],
         ["list", "--benchmark"],

@@ -266,7 +266,7 @@ Cancellation is asynchronous; completed results remain available. The scheduler 
 
 ### Running commands
 
-`latch run -- COMMAND` also uses the running scheduler and shared FIFO queue. It defaults to exclusive non-measurement admission, 1 CPU core, 512 MiB, CPU <=85°C and GPU <=80°C; `--shared` allows overlap. Use `schedule` for measurements or explicit resource and thermal requirements.
+`latch run -- COMMAND` also uses the running scheduler and shared FIFO queue. It defaults to exclusive non-measurement admission, 1 CPU core, 512 MiB, and no temperature guard or quiet window (OS `thermalState == "nominal"` still applies); `--shared` allows overlap and `--benchmark` enables exclusive measurement admission with CPU/GPU <=55°C for 5 seconds and a quiet window. Use `schedule` for explicit resource and thermal requirements.
 
 ### Owner and session labels
 
@@ -285,13 +285,13 @@ For human-submitted measurements, `schedule` protects the complete command:
 
 ```sh
 # Isolate a benchmark and wait for CPU/GPU temperatures <=50°C for ten seconds.
-latch schedule --name benchmark --cpu 8 --memory-mib 8192 --max-cpu-temp 50 --max-gpu-temp 50 --cooldown 10 -- ./benchmark
+latch schedule --benchmark --name benchmark --cpu 8 --memory-mib 8192 --max-cpu-temp 50 --max-gpu-temp 50 --cooldown 10 -- ./benchmark
 
 # Allow ordinary work to overlap within declared reservations.
 latch schedule --name build --mode batch --cpu 4 --memory-mib 4096 -- make -j4
 ```
 
-Unlike MCP, the human CLI accepts explicit peak resource requirements and guard overrides. Match reservations to your command's actual usage and worker limits. Defaults are isolated mode, one CPU core, 512 MiB, CPU/GPU <=55°C for five seconds; isolated CLI work also requires a quiet window.
+Unlike MCP, the human CLI accepts explicit peak resource requirements and guard overrides. Match reservations to your command's actual usage and worker limits. Defaults are isolated mode, one CPU core, 512 MiB, and no temperature guard or quiet window; `--benchmark` enables measurement admission with a quiet window and CPU/GPU <=55°C for five seconds. Passing `--max-cpu-temp`, `--max-gpu-temp`, or `--cooldown` in isolated mode requires `--benchmark`.
 
 `--timeout` bounds admission only, never runtime. `--no-wait` makes one admission attempt. `--gpu`, `--io` and `--bandwidth` reserve those resources for batch work.
 
@@ -310,7 +310,7 @@ While the shortfall stands, `latch list` and `latch view` show the job as `queue
 
 ### Admission and lock status
 
-`run` requires the running scheduler and uses FIFO admission and thermal guards. `wait` and `guard` wait and immediately release, protecting no subsequent work. Use `schedule` for measurements or explicit resource requirements. `status` reports only whether the process lock is free (exit 0) or held (exit 75), not whether a task is eligible for admission.
+`run` requires the running scheduler and uses FIFO admission (with temperature guards and quiet windows only when `--benchmark` is set). `wait` and `guard` wait and immediately release, protecting no subsequent work. Use `schedule` for explicit resource requirements or `run --benchmark` for measurements. `status` reports only whether the process lock is free (exit 0) or held (exit 75), not whether a task is eligible for admission.
 
 ### Diagnostics and help
 
@@ -350,11 +350,11 @@ latch service uninstall
 
 ### Queue order and concurrency
 
-Admission is FIFO unless a human explicitly reprioritizes a ticket. Consecutive ordinary jobs can overlap, with concurrency determined by machine capacity, memory pressure, temperatures and fresh sensors rather than a fixed job-count cap. An older sensitive or measurement job blocks newer ordinary starts while running work drains. Admitted jobs are never preempted or given a runtime limit. Latch preserves arguments and environment; it does not recognize tools or inject worker limits. Reservations are advisory, not OS-enforced limits.
+Admission is FIFO unless a human explicitly reprioritizes a ticket. Consecutive ordinary jobs can overlap, with concurrency determined by machine capacity, memory pressure, and nominal thermal state rather than a fixed job-count cap. An older sensitive or measurement job blocks newer ordinary starts while running work drains. Admitted jobs are never preempted or given a runtime limit. Latch preserves arguments and environment; it does not recognize tools or inject worker limits. Reservations are advisory, not OS-enforced limits.
 
 ### Thermal and idle conditions
 
-Ordinary and sensitive MCP jobs require nominal thermal state, normal memory pressure, CPU <=85°C and GPU <=80°C. They do not require measurement cooldowns or quiet windows.
+Ordinary and sensitive MCP jobs require nominal thermal state and normal memory pressure. They do not require explicit temperature guards, measurement cooldowns, or quiet windows.
 
 Measurements require CPU/GPU <=50°C for ten seconds and a quiet window based on an adaptive idle baseline with bounded noise allowances. Waiting never relaxes those ceilings. Missing, inaccessible or stale required sensors block admission.
 

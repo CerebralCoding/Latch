@@ -301,6 +301,13 @@ struct Options {
                 }
             }
             requirements.measurement = benchmark
+            if [.schedule, .guard].contains(command), requirements.mode == .isolated,
+                requirements.temperatureGuard != nil, !benchmark
+            {
+                throw LatchError(
+                    "isolated \(command.rawValue) with explicit temperature or cooldown flags requires --benchmark; pass --mode batch for non-measurement limits"
+                )
+            }
             if benchmark, requirements.temperatureGuard == nil {
                 requirements.temperatureGuard = TemperatureGuard()
             }

@@ -112,24 +112,10 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     var values = try #require(arguments.object)
     values["measurement"] = true
     #expect(try MCPSubmission(.object(values)).classification == .sensitive)
-    values["benchmark"] = false
-    #expect(try MCPSubmission(.object(values)).measurement)
-    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
     values.removeValue(forKey: "measurement")
-    values["benchmark"] = true
-    #expect(try MCPSubmission(.object(values)).measurement)
-    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
-    values["benchmark"] = "true"
-    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
-    values["benchmark"] = 1
-    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
-    values["benchmark"] = .null
-    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
-    values["benchmark"] = false
     values["checkpoints"] = true
     #expect(try MCPSubmission(.object(values)).measurement)
     #expect(try MCPSubmission(.object(values)).classification == .sensitive)
-    values.removeValue(forKey: "benchmark")
     values["classification"] = "swiftpm"
     #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
     values["classification"] = nil
