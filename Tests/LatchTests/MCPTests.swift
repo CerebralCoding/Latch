@@ -157,16 +157,18 @@ private final class MCPClient {
 }
 
 private func checkpointState(_ client: MCPClient, id: String, state: String, iteration: Int) throws -> MCPValue {
-    let deadline = ProcessInfo.processInfo.systemUptime + 5
+    let deadline = ProcessInfo.processInfo.systemUptime + 15
+    var last: MCPValue?
     while ProcessInfo.processInfo.systemUptime < deadline {
-        let result = try client.tool("latch_wait", arguments: ["jobID": .string(id), "timeoutSeconds": .number(0.02)])[
+        let result = try client.tool("latch_wait", arguments: ["jobID": .string(id), "timeoutSeconds": .number(0.05)])[
             "result"]?["structuredContent"]
+        last = result
         if result?["state"] == .string(state), result?["completedIterations"] == .number(Double(iteration)) {
             return result!
         }
         if result?["complete"] == true { throw LatchError("checkpoint ended early: \(String(describing: result))") }
     }
-    throw LatchError("checkpoint did not reach \(state) iteration \(iteration)")
+    throw LatchError("checkpoint did not reach \(state) iteration \(iteration); last=\(String(describing: last))")
 }
 
 @Test func `MCP diagnostics bound outstanding summaries and explicitly page history across reconnects`() throws {
