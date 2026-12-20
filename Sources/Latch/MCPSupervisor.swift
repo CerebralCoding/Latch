@@ -93,7 +93,13 @@ enum MCPSupervisor {
             try watch(
                 UInt(schedulerDirectory), filter: EVFILT_VNODE, flags: EV_ADD | EV_CLEAR, fflags: UInt32(NOTE_WRITE))
         }
-        try? watch(UInt(execution.pid), filter: EVFILT_PROC, flags: EV_ADD | EV_ONESHOT, fflags: UInt32(NOTE_EXIT))
+        var exitPending = false
+        do {
+            try watch(UInt(execution.pid), filter: EVFILT_PROC, flags: EV_ADD | EV_ONESHOT, fflags: UInt32(NOTE_EXIT))
+        } catch {
+            // The child may already be exiting or the watch could not be armed; poll until waitid observes it.
+            exitPending = true
+        }
         var previous: MCPValue?
         var previousOutput = MCPLiveOutput()
         var writingInput: Int32?
@@ -139,6 +145,9 @@ enum MCPSupervisor {
             }
             if let exited = execution.exitedAt {
                 deadlines.append(exited + 2)
+            } else if exitPending {
+                // On Darwin, NOTE_EXIT can fire before waitid(WNOWAIT) observes the zombie.
+                deadlines.append(now + 0.01)
             }
             let seconds = deadlines.min().map { max(0, $0 - now) }
             var timeout = timespec(
@@ -153,7 +162,12 @@ enum MCPSupervisor {
                 }
                 throw LatchError.system("wait for supervisor events")
             }
-            for event in events.prefix(Int(count)) where event.filter == Int16(EVFILT_READ) {
+            for event in events.prefix(Int(count)) {
+                if event.filter == Int16(EVFILT_PROC) {
+                    exitPending = true
+                    continue
+                }
+                guard event.filter == Int16(EVFILT_READ) else { continue }
                 let fd = Int32(event.ident)
                 if let checkpoint = execution.checkpoints, fd == checkpoint.channel, checkpoint.channelOpen {
                     if execution.cancelAt != nil || execution.complete {

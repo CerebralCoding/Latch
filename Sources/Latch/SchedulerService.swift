@@ -69,8 +69,8 @@ enum SchedulerService {
                 to: scheduler.directory.appendingPathComponent("service.json"), options: .atomic)
             while true {
                 while waitpid(-1, nil, WNOHANG) > 0 {}
-                try jobs.recover(executable: executable)
                 let state = try scheduler.snapshot()
+                try jobs.recover(executable: executable, jobs: state.jobs)
                 scheduler.observeActivity(state)
                 if cadence.delay(now: ProcessInfo.processInfo.systemUptime) == 0 {
                     cadence.startedAt = ProcessInfo.processInfo.systemUptime

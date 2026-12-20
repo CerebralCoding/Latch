@@ -20,7 +20,6 @@ final class NativeIOReport {
     private let library: UnsafeMutableRawPointer
     private var subscription: CFTypeRef?
     private var channels: CFMutableDictionary?
-    private var subscribedChannels: CFMutableDictionary?
     private let createSample: Sample
     private let createDelta: Delta
     private let channelName: Label
@@ -86,7 +85,7 @@ final class NativeIOReport {
             self.library = library
             self.subscription = subscription
             channels = selected
-            subscribedChannels = subscribed?.takeRetainedValue()
+            _ = subscribed?.takeRetainedValue()
         } catch {
             dlclose(library)
             throw error
@@ -95,7 +94,6 @@ final class NativeIOReport {
 
     deinit {
         subscription = nil
-        subscribedChannels = nil
         channels = nil
         dlclose(library)
     }

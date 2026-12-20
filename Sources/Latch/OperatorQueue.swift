@@ -27,16 +27,13 @@ struct OperatorQueue {
         try requireMatchingService()
         let store = try DurableJobs(scheduler: scheduler)
         return try scheduler.transaction { state in
+            let activeJobs = Set(state.jobs.lazy.filter { !$0.complete }.map(\.id))
             var ids: [String] = []
             for index in state.tasks.indices {
                 let task = state.tasks[index]
                 guard task.state == .queued, task.startedAt == nil, task.residentMemoryMiB == nil else { continue }
-                // Admission uses the same state lock: cancellation wins before a job can start.
-                if state.jobs.contains(where: { $0.id == task.id && !$0.complete }) {
-                    try store.cancel(task.id)
-                }
-                state.tasks[index].state = .cancelling
-                state.tasks[index].waitingFor = "queued task cancelled by operator"
+                if activeJobs.contains(task.id) { try store.cancel(task.id) }
+                Self.markCancelling(&state, at: index)
                 ids.append(task.id)
             }
             return ids
@@ -47,15 +44,16 @@ struct OperatorQueue {
         try requireMatchingService()
         let store = try DurableJobs(scheduler: scheduler)
         return try scheduler.transaction { state in
+            let jobIDs = Set(state.jobs.lazy.map(\.id))
             var ids = state.jobs.filter { !$0.complete }.map(\.id)
-            for task in state.tasks where !ids.contains(task.id) { ids.append(task.id) }
+            var seen = Set(ids)
+            for task in state.tasks where seen.insert(task.id).inserted { ids.append(task.id) }
             for id in ids { try store.cancel(id) }
-            for task in state.tasks where !state.jobs.contains(where: { $0.id == task.id }) {
-                ScheduledCommand.resumeCancelledSupervisor(task)
-            }
-            for index in state.tasks.indices where state.tasks[index].state == .queued {
-                state.tasks[index].state = .cancelling
-                state.tasks[index].waitingFor = "queued task cancelled by operator"
+            for index in state.tasks.indices {
+                if !jobIDs.contains(state.tasks[index].id) {
+                    ScheduledCommand.resumeCancelledSupervisor(state.tasks[index])
+                }
+                if state.tasks[index].state == .queued { Self.markCancelling(&state, at: index) }
             }
             return ids
         }
@@ -80,13 +78,17 @@ struct OperatorQueue {
                 try store.cancel(id)
                 if let task, record == nil { ScheduledCommand.resumeCancelledSupervisor(task) }
                 if let taskIndex, state.tasks[taskIndex].state == .queued {
-                    state.tasks[taskIndex].state = .cancelling
-                    state.tasks[taskIndex].waitingFor = "queued task cancelled by operator"
+                    Self.markCancelling(&state, at: taskIndex)
                 }
                 cancelled.append(id)
             }
             return cancelled
         }
+    }
+
+    private static func markCancelling(_ state: inout SchedulerState, at index: Int) {
+        state.tasks[index].state = .cancelling
+        state.tasks[index].waitingFor = "queued task cancelled by operator"
     }
 
     private func requireMatchingService() throws {

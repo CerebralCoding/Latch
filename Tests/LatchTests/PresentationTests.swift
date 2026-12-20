@@ -83,7 +83,7 @@ private func presentationView(_ state: SchedulerState, now: Double = 10, running
 
 @Test func `ordinary diagnostic headroom matches admission despite admitted CPU activity`() throws {
     let plan = TaskPlanner.plan(
-        arguments: [], measurement: false, classification: .ordinary, cpuCount: 8, memoryMiB: 32000)
+        arguments: [], classification: .ordinary, cpuCount: 8, memoryMiB: 32000)
     var running = ScheduledTask(
         id: UUID().uuidString, name: "build", pid: 1, arguments: [], requirements: plan.requirements, plan: plan)
     running.state = .running
@@ -158,6 +158,7 @@ private func presentationView(_ state: SchedulerState, now: Double = 10, running
         submission: try MCPSubmission([
             "requestKey": "presentation-test", "name": "build\n\u{1B}[31m\u{202e}",
             "executable": "/usr/bin/true", "workingDirectory": .string(fixture.directory.path),
+            "classification": "exclusive",
         ]))
     let view = presentationView(SchedulerState(jobs: [record]))
     #expect(view.jobs.count == 1)

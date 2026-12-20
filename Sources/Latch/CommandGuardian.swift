@@ -16,48 +16,18 @@ enum CommandGuardian {
                 throw LatchError.system("protect guardian readiness descriptor")
             }
         }
-        var actions: posix_spawn_file_actions_t?
-        var attributes: posix_spawnattr_t?
-        func check(_ code: Int32) throws {
-            guard code == 0 else {
-                throw LatchError("start command guardian: \(String(cString: strerror(code)))", exitCode: 74)
-            }
-        }
-        try check(posix_spawn_file_actions_init(&actions))
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        try check(posix_spawnattr_init(&attributes))
-        defer { posix_spawnattr_destroy(&attributes) }
-        for fd in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
-            try check(
-                posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", fd == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0)
-            )
-        }
+        let executable = PosixSpawn.currentExecutable.path
         let descriptors =
             [reservation.lease.descriptor, reservation.gate.descriptor]
             + (reservation.updatePermit.map { [$0.descriptor] } ?? [])
-        for fd in descriptors + [ready[1]] {
-            try check(posix_spawn_file_actions_addinherit_np(&actions, fd))
-        }
-        try check(posix_spawnattr_setpgroup(&attributes, 0))
-        var mask = sigset_t(0)
-        try check(posix_spawnattr_setsigmask(&attributes, &mask))
-        try check(
-            posix_spawnattr_setflags(
-                &attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT)))
-        let executable = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
-            .resolvingSymlinksInPath().path
-        let strings = [
-            executable, "__command_guardian", scheduler.path, reservation.id, String(getpid()),
-            String(ready[1]), String(reservation.lease.descriptor),
-            String(reservation.gate.descriptor), String(reservation.updatePermit?.descriptor ?? -1),
-        ].map { strdup($0) }
-        let environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") }
-        defer { for pointer in strings + environment { free(pointer) } }
-        guard (strings + environment).allSatisfy({ $0 != nil }) else { throw LatchError("out of memory", exitCode: 71) }
-        var argv = strings + [nil]
-        var variables = environment + [nil]
-        var pid: Int32 = 0
-        try check(posix_spawn(&pid, executable, &actions, &attributes, &argv, &variables))
+        let pid = try PosixSpawn.spawnDaemon(
+            executable: executable,
+            arguments: [
+                executable, "__command_guardian", scheduler.path, reservation.id, String(getpid()),
+                String(ready[1]), String(reservation.lease.descriptor),
+                String(reservation.gate.descriptor), String(reservation.updatePermit?.descriptor ?? -1),
+            ],
+            inherit: descriptors + [ready[1]], context: "start command guardian")
         close(ready[1])
         ready[1] = -1
         var byte: UInt8 = 0

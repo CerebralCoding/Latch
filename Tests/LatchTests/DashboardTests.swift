@@ -328,7 +328,7 @@ import Testing
 
     @Test func selectedCancellationTerminatesOnlyItsCLIWorkload() throws {
         let f = try OperatorFixture()
-        let child = try f.fixture.launch(["run", "--shared", "--", "/bin/sleep", "30"])
+        let child = try f.fixture.launch(["run", "--", "/bin/sleep", "30"])
         try f.fixture.waitUntilHeld(onWait: f.publishSensors)
         let id = try #require(try f.scheduler.snapshot().tasks.first?.id)
         let later = try f.submit("untouched")
@@ -393,7 +393,7 @@ import Testing
         let finished = try f.store.submit(
             MCPSubmission([
                 "requestKey": "retained-labels", "name": "job being read", "executable": "/usr/bin/true",
-                "workingDirectory": .string(f.fixture.directory.path), "measurement": true,
+                "workingDirectory": .string(f.fixture.directory.path), "classification": "benchmark",
                 "owner": "agent-a", "sessionID": "retained-session",
             ]))
         let next = try f.submit("next job")

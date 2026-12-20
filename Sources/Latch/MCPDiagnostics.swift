@@ -48,34 +48,52 @@ enum MCPDiagnostics {
             throw MCPFailure.invalid("scope must be outstanding or history")
         }
         let limit = Int(try arguments.number("limit", default: 20, range: 1...50, integer: true))
-        var summaries =
-            scope == "outstanding"
-            ? view.jobs
-            : state.jobs.filter(\.complete).map { JobSummary(record: $0, observedAt: view.observedAt) }
-        summaries.sort {
-            if $0.createdAt == $1.createdAt { return scope == "history" ? $0.jobID > $1.jobID : $0.jobID < $1.jobID }
-            return scope == "history" ? $0.createdAt > $1.createdAt : $0.createdAt < $1.createdAt
-        }
-        let total = summaries.count
+        let descending = scope == "history"
+        var cursor: Cursor?
         if arguments.values["cursor"] != nil {
             let text = try arguments.text("cursor", maximum: 1024)
-            guard let data = Data(base64Encoded: text), let cursor = try? JSONDecoder().decode(Cursor.self, from: data),
-                cursor.scope == scope, cursor.createdAt.timeIntervalSinceReferenceDate.isFinite,
-                UUID(uuidString: cursor.jobID) != nil
+            guard let data = Data(base64Encoded: text),
+                let decoded = try? JSONDecoder().decode(Cursor.self, from: data),
+                decoded.scope == scope, decoded.createdAt.timeIntervalSinceReferenceDate.isFinite,
+                UUID(uuidString: decoded.jobID) != nil
             else { throw MCPFailure.invalid("invalid cursor for this scope") }
-            summaries = summaries.filter {
-                if $0.createdAt == cursor.createdAt {
-                    return scope == "history" ? $0.jobID < cursor.jobID : $0.jobID > cursor.jobID
-                }
-                return scope == "history" ? $0.createdAt < cursor.createdAt : $0.createdAt > cursor.createdAt
-            }
+            cursor = decoded
         }
-        let page = Array(summaries.prefix(limit))
+        func comesBefore(_ lhs: (Date, String), _ rhs: (Date, String)) -> Bool {
+            if lhs.0 == rhs.0 { return descending ? lhs.1 > rhs.1 : lhs.1 < rhs.1 }
+            return descending ? lhs.0 > rhs.0 : lhs.0 < rhs.0
+        }
+        func afterCursor(_ createdAt: Date, _ id: String) -> Bool {
+            guard let cursor else { return true }
+            return comesBefore((cursor.createdAt, cursor.jobID), (createdAt, id))
+        }
+        let total: Int
+        let page: [JobSummary]
+        let hasMore: Bool
+        if descending {
+            var count = 0
+            var filtered: [DurableJobRecord] = []
+            for record in state.jobs where record.complete {
+                count += 1
+                if afterCursor(record.createdAt, record.id) { filtered.append(record) }
+            }
+            total = count
+            filtered.sort { comesBefore(($0.createdAt, $0.id), ($1.createdAt, $1.id)) }
+            hasMore = filtered.count > limit
+            page = filtered.prefix(limit).map { JobSummary(record: $0, observedAt: view.observedAt) }
+        } else {
+            let all = view.jobs
+            total = all.count
+            var filtered = all.filter { afterCursor($0.createdAt, $0.jobID) }
+            filtered.sort { comesBefore(($0.createdAt, $0.jobID), ($1.createdAt, $1.jobID)) }
+            hasMore = filtered.count > limit
+            page = Array(filtered.prefix(limit))
+        }
         var result: [String: MCPValue] = [
-            "scope": .string(scope), "jobs": try .encoded(page), "totalCount": .number(Double(total)),
-            "hasMore": .bool(summaries.count > page.count),
+            "scope": .string(scope), "jobs": .array(page.map { $0.mcpValue() }), "totalCount": .number(Double(total)),
+            "hasMore": .bool(hasMore),
         ]
-        if summaries.count > page.count, let last = page.last {
+        if hasMore, let last = page.last {
             result["nextCursor"] = .string(
                 try JSONEncoder().encode(Cursor(scope: scope, createdAt: last.createdAt, jobID: last.jobID))
                     .base64EncodedString())

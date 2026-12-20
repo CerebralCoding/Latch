@@ -80,9 +80,15 @@ struct MCPControl: Codable, Equatable {
 }
 
 extension DurableJobs {
+    func withControlsLock<T>(_ id: String, _ body: () throws -> T) throws -> T {
+        let lock = try FileLatch(path: file(id, "controls.lock").path)
+        try lock.acquire(shared: false, timeout: nil)
+        return try withExtendedLifetime(lock) { try body() }
+    }
+
     func controls(_ id: String) throws -> [MCPControl] {
         do {
-            return try JSONDecoder().decode([MCPControl].self, from: Data(contentsOf: file(id, "controls.json")))
+            return try JSONStore.decode([MCPControl].self, from: file(id, "controls.json"))
         } catch CocoaError.fileReadNoSuchFile { return [] }
     }
 
@@ -92,45 +98,51 @@ extension DurableJobs {
 
     func enqueueControl(_ control: MCPControl, id: String) throws -> MCPControl {
         try scheduler.transaction { state in
-            guard let job = state.jobs.first(where: { $0.id == id }) else { throw MCPFailure.invalid("Unknown jobID") }
-            var controls = try controls(id)
-            if let previous = controls.first(where: { $0.requestKey == control.requestKey }) {
-                guard previous.matches(control) else {
-                    throw MCPFailure.invalid("control requestKey belongs to different input")
+            try withControlsLock(id) {
+                guard let job = state.jobs.first(where: { $0.id == id }) else {
+                    throw MCPFailure.invalid("Unknown jobID")
                 }
-                return previous
-            }
-            guard !job.complete, job.state == "running" else {
-                throw MCPFailure.invalid("controls require a running job; use latch_cancel for queued work")
-            }
-            guard controls.count < 64, controls.filter({ !$0.complete }).count < 16 else {
-                throw LatchError("control limit reached; await delivery and forget completed receipts", exitCode: 75)
-            }
-            if control.operation == "latch_input" {
-                guard controls.filter({ !$0.complete && $0.operation == "latch_input" }).count < 12 else {
+                var controls = try controls(id)
+                if let previous = controls.first(where: { $0.requestKey == control.requestKey }) {
+                    guard previous.matches(control) else {
+                        throw MCPFailure.invalid("control requestKey belongs to different input")
+                    }
+                    return previous
+                }
+                guard !job.complete, job.state == "running" else {
+                    throw MCPFailure.invalid("controls require a running job; use latch_cancel for queued work")
+                }
+                guard controls.count < 64, controls.filter({ !$0.complete }).count < 16 else {
                     throw LatchError(
-                        "pending input limit reached; four control slots remain reserved for signals and resizing",
-                        exitCode: 75)
+                        "control limit reached; await delivery and forget completed receipts", exitCode: 75)
                 }
-                guard job.submission.input != "closed" else {
-                    throw MCPFailure.invalid("job was submitted with closed stdin")
+                if control.operation == "latch_input" {
+                    guard controls.filter({ !$0.complete && $0.operation == "latch_input" }).count < 12 else {
+                        throw LatchError(
+                            "pending input limit reached; four control slots remain reserved for signals and resizing",
+                            exitCode: 75)
+                    }
+                    guard job.submission.input != "closed" else {
+                        throw MCPFailure.invalid("job was submitted with closed stdin")
+                    }
+                    guard !control.eof || job.submission.input == "pipe" else {
+                        throw MCPFailure.invalid(
+                            "eof closes pipe input; for a terminal send its EOF character, usually Ctrl+D (\\u0004)")
+                    }
                 }
-                guard !control.eof || job.submission.input == "pipe" else {
-                    throw MCPFailure.invalid(
-                        "eof closes pipe input; for a terminal send its EOF character, usually Ctrl+D (\\u0004)")
+                if control.operation == "latch_resize", job.submission.input != "terminal" {
+                    throw MCPFailure.invalid("resize requires a terminal job")
                 }
+                controls.append(control)
+                try writeControls(id, controls)
+                return control
             }
-            if control.operation == "latch_resize", job.submission.input != "terminal" {
-                throw MCPFailure.invalid("resize requires a terminal job")
-            }
-            controls.append(control)
-            try writeControls(id, controls)
-            return control
         }
     }
 
     func claimControls(_ id: String) throws -> [MCPControl] {
-        try scheduler.transaction { _ in
+        guard access(file(id, "controls.json").path, F_OK) == 0 else { return [] }
+        return try withControlsLock(id) {
             var controls = try controls(id)
             let pending = controls.filter { $0.state == "queued" }
             if !pending.isEmpty {
@@ -144,7 +156,7 @@ extension DurableJobs {
     }
 
     func acknowledge(_ control: MCPControl, id: String) throws {
-        try scheduler.transaction { _ in
+        try withControlsLock(id) {
             var controls = try controls(id)
             guard let index = controls.firstIndex(where: { $0.id == control.id }) else { return }
             controls[index] = control
@@ -154,23 +166,30 @@ extension DurableJobs {
 
     /// Called inside the completion transaction. Claimed input is never replayed after supervisor loss.
     func settleControls(_ id: String) throws {
-        var controls = try controls(id)
-        guard controls.contains(where: { !$0.complete }) else { return }
-        for index in controls.indices where !controls[index].complete {
-            controls[index].state = controls[index].state == "queued" ? "failed" : "unknown"
-            controls[index].error = "Job ended before delivery was acknowledged; do not blindly resend input."
+        try withControlsLock(id) {
+            var controls = try controls(id)
+            guard controls.contains(where: { !$0.complete }) else { return }
+            for index in controls.indices where !controls[index].complete {
+                controls[index].state = controls[index].state == "queued" ? "failed" : "unknown"
+                controls[index].error = "Job ended before delivery was acknowledged; do not blindly resend input."
+            }
+            try writeControls(id, controls)
         }
-        try writeControls(id, controls)
     }
 
     func forgetControl(_ controlID: String, id: String) throws {
-        try scheduler.transaction { _ in
-            var controls = try controls(id)
-            guard let control = controls.first(where: { $0.id == controlID }), control.complete else {
-                throw MCPFailure.invalid("only completed control receipts can be forgotten")
+        try scheduler.transaction { state in
+            guard state.jobs.contains(where: { $0.id == id }) else {
+                throw MCPFailure.invalid("Unknown jobID")
             }
-            controls.removeAll { $0.id == controlID }
-            try writeControls(id, controls)
+            try withControlsLock(id) {
+                var controls = try controls(id)
+                guard let control = controls.first(where: { $0.id == controlID }), control.complete else {
+                    throw MCPFailure.invalid("only completed control receipts can be forgotten")
+                }
+                controls.removeAll { $0.id == controlID }
+                try writeControls(id, controls)
+            }
         }
     }
 }

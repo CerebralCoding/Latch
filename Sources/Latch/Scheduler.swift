@@ -22,7 +22,13 @@ final class Scheduler {
     let capacity: MachineCapacity
     private let collect: () throws -> SensorSnapshot
     private var coldHistory = ColdHistory()
-    private var cachedState: (identity: FileIdentity, state: SchedulerState, unfinishedJobs: Set<String>)?
+    private let sortedEncoder = JSONStore.sortedEncoder()
+    private let decoder = JSONDecoder()
+    private var cachedState:
+        (
+            identity: FileIdentity, state: SchedulerState, unfinishedJobs: Set<String>,
+            jobsJSON: Data, lastCompletion: Date?
+        )?
 
     init(
         path: String, capacity: MachineCapacity = .machine,
@@ -111,8 +117,7 @@ final class Scheduler {
                 guard state.tasks[index].state != .cancelling else {
                     throw LatchError("queued task cancelled by operator", exitCode: 75)
                 }
-                guard
-                    !FileManager.default.fileExists(atPath: directory.appendingPathComponent("jobs/\(id).cancel").path)
+                guard access(directory.appendingPathComponent("jobs/\(id).cancel").path, F_OK) != 0
                 else { throw LatchError("queued task cancellation requested", exitCode: 75) }
                 if let deadline, timeout != 0, now >= deadline {
                     reason = "timeout: \(state.tasks[index].waitingFor ?? "waiting for admission")"
@@ -230,12 +235,12 @@ final class Scheduler {
             }
             do {
                 let sample = try collect()
-                try transaction {
-                    $0.record(sample, workloadActive: state.hasActiveWork)
+                try transactionWithCompletion { state, completion in
+                    state.record(sample, workloadActive: state.hasActiveWork)
                     if state.hasActiveWork {
                         coldHistory = ColdHistory()
                     } else {
-                        coldHistory.observe(sample, state: &$0)
+                        coldHistory.observe(sample, state: &state, lastCompletion: completion)
                     }
                 }
             } catch {
@@ -252,6 +257,10 @@ final class Scheduler {
     }
 
     func transaction<T>(_ body: (inout SchedulerState) throws -> T) throws -> T {
+        try transactionWithCompletion { state, _ in try body(&state) }
+    }
+
+    private func transactionWithCompletion<T>(_ body: (inout SchedulerState, Date?) throws -> T) throws -> T {
         let mutex = try FileLatch(path: directory.appendingPathComponent("state.lock").path)
         try mutex.acquire(shared: false, timeout: nil)
         return try withExtendedLifetime(mutex) {
@@ -259,22 +268,31 @@ final class Scheduler {
             let identity = try FileIdentity.read(file.path)
             var state: SchedulerState
             let unfinishedJobs: Set<String>
+            var jobsJSON: Data?
+            var lastCompletion: Date?
+            let decodedFresh: Bool
             if let identity, let cachedState, identity == cachedState.identity {
                 state = cachedState.state
                 unfinishedJobs = cachedState.unfinishedJobs
+                jobsJSON = cachedState.jobsJSON
+                lastCompletion = cachedState.lastCompletion
+                decodedFresh = false
             } else {
                 state =
-                    try identity.map { _ in try JSONDecoder().decode(SchedulerState.self, from: Data(contentsOf: file))
-                    } ?? SchedulerState()
+                    try identity.map { _ in try decoder.decode(SchedulerState.self, from: Data(contentsOf: file)) }
+                    ?? SchedulerState()
                 unfinishedJobs = Set(state.jobs.lazy.filter { !$0.complete }.map(\.id))
+                lastCompletion = state.jobs.lazy.filter(\.complete).map(\.updatedAt).max()
+                decodedFresh = true
             }
             guard state.version == SchedulerState.schemaVersion else {
                 throw LatchError("unsupported scheduler state version", exitCode: 74)
             }
             let original = state
             var live: [ScheduledTask] = []
+            live.reserveCapacity(state.tasks.count)
             for task in state.tasks {
-                guard UUID(uuidString: task.id) != nil else {
+                if decodedFresh, UUID(uuidString: task.id) == nil {
                     throw LatchError("invalid task ID in scheduler state", exitCode: 74)
                 }
                 if unfinishedJobs.contains(task.id) {
@@ -287,34 +305,85 @@ final class Scheduler {
                     try? FileManager.default.removeItem(atPath: leasePath(task.id))
                 } catch let error as LatchError where error.exitCode == 75 { live.append(task) }
             }
-            if state.tasks.contains(where: { task in
-                task.state == .running && !live.contains(where: { $0.id == task.id })
-            }) {
-                state.quietSince = nil
-                for index in live.indices {
-                    live[index].coolSince = nil
+            if live.count != state.tasks.count {
+                let liveIDs = Set(live.lazy.map(\.id))
+                if state.tasks.contains(where: { $0.state == .running && !liveIDs.contains($0.id) }) {
+                    state.quietSince = nil
+                    for index in live.indices {
+                        live[index].coolSince = nil
+                    }
                 }
             }
             state.tasks = live
-            let result = try body(&state)
+            let result = try body(&state, lastCompletion)
             if let identity, state == original {
-                cachedState = (identity, state, unfinishedJobs)
+                let cachedJobs = try jobsJSON ?? sortedEncoder.encode(state.jobs)
+                cachedState = (identity, state, unfinishedJobs, cachedJobs, lastCompletion)
                 return result
             }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(state)
+            let jobsChanged = state.jobs != original.jobs
+            let updatedJobsJSON = try (jobsChanged || jobsJSON == nil) ? sortedEncoder.encode(state.jobs) : jobsJSON!
+            let data: Data
+            if !state.jobs.isEmpty {
+                var hot = state
+                hot.jobs = []
+                let template = try sortedEncoder.encode(hot)
+                data =
+                    try Self.spliceJobsJSON(templateWithoutJobs: template, jobsJSON: updatedJobsJSON)
+                    ?? sortedEncoder.encode(state)
+            } else {
+                data = try sortedEncoder.encode(state)
+            }
             try data.write(to: file, options: .atomic)
             if let identity = try FileIdentity.read(file.path) {
                 let unfinished =
-                    state.jobs == original.jobs
-                    ? unfinishedJobs : Set(state.jobs.lazy.filter { !$0.complete }.map(\.id))
-                cachedState = (identity, state, unfinished)
+                    jobsChanged ? Set(state.jobs.lazy.filter { !$0.complete }.map(\.id)) : unfinishedJobs
+                let completion =
+                    jobsChanged ? state.jobs.lazy.filter(\.complete).map(\.updatedAt).max() : lastCompletion
+                cachedState = (identity, state, unfinished, updatedJobsJSON, completion)
             } else {
                 cachedState = nil
             }
             return result
         }
+    }
+
+    static func spliceJobsJSON(templateWithoutJobs: Data, jobsJSON: Data) -> Data? {
+        let target = Array("\"jobs\":[]".utf8)
+        let bytes = Array(templateWithoutJobs)
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for i in bytes.indices {
+            let b = bytes[i]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if b == 0x5C {
+                    escaped = true
+                } else if b == 0x22 {
+                    inString = false
+                }
+                continue
+            }
+            if b == 0x22 {
+                if depth == 1, i + target.count <= bytes.count, bytes[i..<(i + target.count)] == target[...] {
+                    var out = Data()
+                    out.reserveCapacity(bytes.count - 2 + jobsJSON.count)
+                    out.append(contentsOf: bytes[..<i])
+                    out.append(contentsOf: "\"jobs\":".utf8)
+                    out.append(jobsJSON)
+                    out.append(contentsOf: bytes[(i + target.count)...])
+                    return out
+                }
+                inString = true
+            } else if b == 0x7B {
+                depth += 1
+            } else if b == 0x7D {
+                depth -= 1
+            }
+        }
+        return nil
     }
 
     private func leasePath(_ id: String) -> String {

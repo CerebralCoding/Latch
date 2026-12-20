@@ -59,9 +59,7 @@ final class DurableJobs {
                 throw LatchError("shared queue has reached its \(Self.globalOutstandingLimit)-job limit", exitCode: 75)
             }
             let record = DurableJobRecord(id: UUID().uuidString, submission: submission, submissionScope: scope)
-            let plan = TaskPlanner.plan(
-                arguments: submission.arguments, measurement: submission.measurement,
-                classification: submission.classification)
+            let plan = TaskPlanner.plan(arguments: submission.arguments, classification: submission.classification)
             records.append(record)
             state.jobs = records
             state.tasks.append(
@@ -142,22 +140,26 @@ final class DurableJobs {
         try scheduler.transaction { state in
             guard let record = state.jobs.first(where: { $0.id == id }) else { return }
             guard record.complete else { throw MCPFailure.invalid("Only completed jobs can be forgotten") }
-            state.jobs.removeAll { $0.id == id }
-            for suffix in [
-                "result.json", "cancel", "status.json", "request.json", "supervisor.lock", "controls.json",
-                "output.json",
-            ] {
-                try? FileManager.default.removeItem(at: file(id, suffix))
-            }
-            let leaseURL = scheduler.directory.appendingPathComponent(id + ".lease")
-            if let lease = try? FileLatch(path: leaseURL.path), (try? lease.acquire(shared: false, timeout: 0)) != nil {
-                withExtendedLifetime(lease) { try? FileManager.default.removeItem(at: leaseURL) }
+            try withControlsLock(id) {
+                state.jobs.removeAll { $0.id == id }
+                for suffix in [
+                    "result.json", "cancel", "status.json", "request.json", "supervisor.lock", "controls.json",
+                    "controls.lock", "output.json",
+                ] {
+                    try? FileManager.default.removeItem(at: file(id, suffix))
+                }
+                let leaseURL = scheduler.directory.appendingPathComponent(id + ".lease")
+                if let lease = try? FileLatch(path: leaseURL.path),
+                    (try? lease.acquire(shared: false, timeout: 0)) != nil
+                {
+                    withExtendedLifetime(lease) { try? FileManager.default.removeItem(at: leaseURL) }
+                }
             }
         }
     }
 
-    func recover(executable: URL) throws {
-        for record in try records() where !record.complete {
+    func recover(executable: URL, jobs knownJobs: [DurableJobRecord]? = nil) throws {
+        for record in try knownJobs ?? records() where !record.complete {
             try launch(record.id, executable: executable)
         }
     }
@@ -204,44 +206,14 @@ final class DurableJobs {
         let activity = try FileLatch(path: scheduler.directory.appendingPathComponent("activity.lock").path)
         try activity.acquire(shared: true, timeout: 0)
         try withExtendedLifetime((supervisor, activity)) {
-            var actions: posix_spawn_file_actions_t?
-            var attributes: posix_spawnattr_t?
-            func check(_ code: Int32) throws {
-                guard code == 0 else {
-                    throw LatchError("spawn supervisor: \(String(cString: strerror(code)))", exitCode: 74)
-                }
-            }
-            try check(posix_spawn_file_actions_init(&actions))
-            defer { posix_spawn_file_actions_destroy(&actions) }
-            try check(posix_spawnattr_init(&attributes))
-            defer { posix_spawnattr_destroy(&attributes) }
-            for fd in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
-                try check(
-                    posix_spawn_file_actions_addopen(
-                        &actions, fd, "/dev/null", fd == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0))
-            }
-            for fd in [supervisor.descriptor, activity.descriptor] {
-                try check(posix_spawn_file_actions_addinherit_np(&actions, fd))
-            }
-            try check(posix_spawnattr_setpgroup(&attributes, 0))
-            var mask = sigset_t(0)
-            try check(posix_spawnattr_setsigmask(&attributes, &mask))
-            try check(
-                posix_spawnattr_setflags(
-                    &attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT)))
-            let strings = [
-                executable.path, "__mcp_supervisor", scheduler.path, id, String(supervisor.descriptor),
-                String(activity.descriptor),
-            ].map { strdup($0) }
-            let environment = record.environment.map { strdup("\($0.key)=\($0.value)") }
-            defer { for pointer in strings + environment { free(pointer) } }
-            guard (strings + environment).allSatisfy({ $0 != nil }) else {
-                throw LatchError("out of memory", exitCode: 71)
-            }
-            var argv = strings + [nil]
-            var env = environment + [nil]
-            var pid: Int32 = 0
-            try check(posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &env))
+            let pid = try PosixSpawn.spawnDaemon(
+                executable: executable.path,
+                arguments: [
+                    executable.path, "__mcp_supervisor", scheduler.path, id, String(supervisor.descriptor),
+                    String(activity.descriptor),
+                ],
+                inherit: [supervisor.descriptor, activity.descriptor],
+                environment: record.environment, context: "spawn supervisor")
             try scheduler.transaction { state in
                 if let index = state.jobs.firstIndex(where: { $0.id == id }) {
                     state.jobs[index].supervisorPID = pid

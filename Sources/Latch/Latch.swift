@@ -123,20 +123,16 @@ struct Latch {
                 }
                 return
             }
-            if [.run, .schedule, .guard].contains(options.command) {
+            if [.run, .benchmark].contains(options.command) {
                 let scheduler = try Scheduler(path: path)
                 let reservation = try scheduler.reserve(
-                    name: options.taskName ?? options.childArguments.first ?? "temperature guard",
+                    name: options.taskName ?? options.childArguments.first ?? options.command.rawValue,
                     arguments: options.childArguments,
                     requirements: options.requirements, timeout: options.timeout, useService: !options.standalone,
                     owner: options.owner, sessionID: options.sessionID
                 )
                 defer { try? scheduler.withdraw(reservation.id) }
                 try withExtendedLifetime(reservation) {
-                    if options.command == .guard {
-                        try printJSON(scheduler.snapshot())
-                        return
-                    }
                     try reservation.inheritAcrossExec()
                     try ScheduledCommand.run(options.childArguments, scheduler: scheduler, reservation: reservation)
                 }
@@ -154,7 +150,7 @@ struct Latch {
                     print("held")
                     exit(75)
                 }
-            case .run, .help, .schedule, .sensors, .guard, .service, .view, .mcp, .update, .rollback, .version,
+            case .run, .benchmark, .help, .sensors, .service, .view, .mcp, .update, .rollback, .version,
                 .list, .prioritize, .clear, .stop, .about, .tui:
                 break
             }
@@ -168,11 +164,9 @@ struct Latch {
     }
 
     static func printJSON(_ value: some Encodable) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = JSONStore.sortedEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(value)
-        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(try encoder.encode(value))
         FileHandle.standardOutput.write(Data([10]))
     }
 

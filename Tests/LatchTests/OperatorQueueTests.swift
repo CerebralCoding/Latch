@@ -23,12 +23,14 @@ final class OperatorFixture {
         try JSONEncoder().encode(status).write(to: scheduler.directory.appendingPathComponent("service.json"))
     }
 
-    func submit(_ name: String = "operator-test", measurement: Bool = false) throws -> DurableJobRecord {
+    func submit(_ name: String = "operator-test", classification: MCPSubmission.Classification = .exclusive) throws
+        -> DurableJobRecord
+    {
         try store.submit(
             MCPSubmission([
                 "requestKey": .string(UUID().uuidString), "name": .string(name),
                 "executable": "/usr/bin/true", "workingDirectory": .string(fixture.directory.path),
-                "measurement": .bool(measurement),
+                "classification": .string(classification.rawValue),
             ]))
     }
 
@@ -71,7 +73,7 @@ final class OperatorFixture {
     let f = try OperatorFixture()
     let running = try f.submit("running")
     let first = try f.submit("first")
-    let second = try f.submit("second", measurement: true)
+    let second = try f.submit("second", classification: .benchmark)
     let third = try f.submit("third")
     try f.scheduler.transaction { state in
         state.tasks[0].state = .running
@@ -164,7 +166,7 @@ func `operator stop terminates scheduled CLI process groups including TERM resis
         let workload = f.fixture.executable.deletingLastPathComponent().appendingPathComponent("LatchTestWorkload")
         let isRun = mode.hasPrefix("run-")
         let workloadMode = isRun ? String(mode.dropFirst(4)) : mode
-        let options = isRun ? ["run", "--shared"] : ["schedule", "--mode", "batch", "--cooldown", "0"]
+        let options = isRun ? ["run"] : ["run", "--name", "batch-stop"]
         let child = try f.fixture.launch(options + ["--", workload.path, workloadMode, marker.path])
         let deadline = ProcessInfo.processInfo.systemUptime + 4
         while !FileManager.default.fileExists(atPath: marker.path), ProcessInfo.processInfo.systemUptime < deadline {
@@ -205,7 +207,7 @@ func `operator stop terminates scheduled CLI process groups including TERM resis
         let workload = f.fixture.executable.deletingLastPathComponent().appendingPathComponent("LatchTestWorkload")
         let arguments = ["a b", "", "--help", "$(must remain literal)"]
         let child = try f.fixture.launch(
-            ["schedule", "--mode", "batch", "--cooldown", "0", "--", workload.path, "report"] + arguments,
+            ["run", "--name", "report", "--", workload.path, "report"] + arguments,
             input: input)
         try input.fileHandleForWriting.write(contentsOf: Data("piped input".utf8))
         try input.fileHandleForWriting.close()
@@ -223,7 +225,7 @@ func `operator stop terminates scheduled CLI process groups including TERM resis
     }
 }
 
-@Test(arguments: ["run", "schedule"], ["descendant", "orphan"])
+@Test(arguments: ["run", "exclusive"], ["descendant", "orphan"])
 func `operator stop reaches CLI workloads after their foreground supervisor is killed`(
     command: String, mode: String
 ) throws {
@@ -231,7 +233,7 @@ func `operator stop reaches CLI workloads after their foreground supervisor is k
     defer { _ = try? f.queue.stop() }
     let marker = f.fixture.directory.appendingPathComponent("surviving-child")
     let workload = f.fixture.executable.deletingLastPathComponent().appendingPathComponent("LatchTestWorkload")
-    let options = command == "run" ? ["run", "--shared"] : ["schedule", "--mode", "batch", "--cooldown", "0"]
+    let options = command == "run" ? ["run"] : ["run", "--exclusive"]
     let child = try f.fixture.launch(options + ["--", workload.path, mode, marker.path])
     let deadline = ProcessInfo.processInfo.systemUptime + 5
     while !FileManager.default.fileExists(atPath: marker.path), ProcessInfo.processInfo.systemUptime < deadline {
@@ -292,7 +294,7 @@ func `operator stop reaches CLI workloads after their foreground supervisor is k
         _ = try? f.queue.stop()
     }
     let marker = f.fixture.directory.appendingPathComponent("foreground-output")
-    let child = try f.fixture.launch(["run", "--shared", "--", "/usr/bin/tee", marker.path], input: input)
+    let child = try f.fixture.launch(["run", "--", "/usr/bin/tee", marker.path], input: input)
     try input.fileHandleForWriting.write(contentsOf: Data("started".utf8))
     let deadline = ProcessInfo.processInfo.systemUptime + 5
     while (try? String(contentsOf: marker, encoding: .utf8)) != "started",
@@ -325,7 +327,7 @@ func `operator cancellation wakes queued CLI clients without starting their comm
     try withExtendedLifetime((f.service, gate)) {
         let marker = f.fixture.directory.appendingPathComponent("must-not-run")
         let child = try f.fixture.launch(
-            ["schedule"] + (standalone ? ["--standalone"] : []) + ["--", "/usr/bin/touch", marker.path])
+            ["benchmark"] + (standalone ? ["--standalone"] : []) + ["--", "/usr/bin/touch", marker.path])
         let run = try f.fixture.launch(["run", "--", "/usr/bin/touch", marker.path])
         let deadline = ProcessInfo.processInfo.systemUptime + 4
         while try f.scheduler.snapshot().tasks.count < 2, ProcessInfo.processInfo.systemUptime < deadline {

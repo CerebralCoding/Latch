@@ -9,23 +9,21 @@ struct TaskPlan: Codable, Equatable {
 
 enum TaskPlanner {
     static func plan(
-        arguments: [String], measurement: Bool, classification: MCPSubmission.Classification = .sensitive,
+        arguments: [String], classification: MCPSubmission.Classification = .exclusive,
         cpuCount: Int = MachineCapacity.machine.cpuCores,
         memoryMiB: Int = MachineCapacity.machine.memoryMiB
     ) -> TaskPlan {
-        let guardrail =
-            measurement
-            ? TemperatureGuard(maxCPU: 50, maxGPU: 50, cooldown: 10)
-            : TemperatureGuard(maxCPU: 85, maxGPU: 80, cooldown: 0)
-        let ordinary = !measurement && classification == .ordinary
+        let benchmark = classification == .benchmark
+        let ordinary = classification == .ordinary
+        let guardrail: TemperatureGuard? = benchmark ? TemperatureGuard() : nil
         return TaskPlan(
             arguments: arguments,
             requirements: TaskRequirements(
                 mode: ordinary ? .batch : .isolated,
                 cpuCores: max(1, ordinary ? min(2, cpuCount) : cpuCount),
                 memoryMiB: max(1, ordinary ? min(1024, memoryMiB / 10) : memoryMiB / 4),
-                measurement: measurement, temperatureGuard: guardrail),
-            reason: measurement
-                ? "performance measurement" : ordinary ? "agent-declared ordinary work" : "sensitive exclusive work")
+                measurement: benchmark, temperatureGuard: guardrail),
+            reason: benchmark
+                ? "performance benchmark" : ordinary ? "agent-declared ordinary work" : "exclusive non-benchmark work")
     }
 }

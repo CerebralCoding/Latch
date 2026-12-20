@@ -5,8 +5,7 @@ struct ColdHistory {
     private var readings: [SensorSnapshot] = []
     private var lastCompletion: Date?
 
-    mutating func observe(_ sample: SensorSnapshot, state: inout SchedulerState) {
-        let completed = state.jobs.lazy.filter(\.complete).map(\.updatedAt).max()
+    mutating func observe(_ sample: SensorSnapshot, state: inout SchedulerState, lastCompletion completed: Date?) {
         if completed != lastCompletion { readings.removeAll(keepingCapacity: true) }
         lastCompletion = completed
         guard
