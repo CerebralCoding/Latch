@@ -107,25 +107,21 @@ enum ScheduledCommand {
 
     private static func spawn(_ arguments: [String], group: Int32) throws -> Int32 {
         var attributes: posix_spawnattr_t?
-        func check(_ code: Int32) throws {
-            guard code == 0 else {
-                throw LatchError("spawn scheduled command: \(String(cString: strerror(code)))", exitCode: 74)
-            }
-        }
-        try check(posix_spawnattr_init(&attributes))
+        let context = "spawn scheduled command"
+        try PosixSpawn.check(posix_spawnattr_init(&attributes), context)
         defer { posix_spawnattr_destroy(&attributes) }
-        try check(posix_spawnattr_setpgroup(&attributes, group))
+        try PosixSpawn.check(posix_spawnattr_setpgroup(&attributes, group), context)
         var defaults = sigset_t(0)
         for number in [SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGTSTP, SIGCONT, SIGCHLD, SIGPIPE, SIGTTOU, SIGTTIN] {
             sigaddset(&defaults, number)
         }
         var mask = sigset_t(0)
-        try check(posix_spawnattr_setsigdefault(&attributes, &defaults))
-        try check(posix_spawnattr_setsigmask(&attributes, &mask))
+        try PosixSpawn.check(posix_spawnattr_setsigdefault(&attributes, &defaults), context)
+        try PosixSpawn.check(posix_spawnattr_setsigmask(&attributes, &mask), context)
         try PosixSpawn.check(
             posix_spawnattr_setflags(
                 &attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)),
-            "spawn scheduled command")
+            context)
         return try PosixSpawn.withCStringArrays(arguments: arguments) { pointers, variables in
             var pid: Int32 = 0
             let code = posix_spawnp(&pid, pointers[0]!, nil, &attributes, &pointers, &variables)

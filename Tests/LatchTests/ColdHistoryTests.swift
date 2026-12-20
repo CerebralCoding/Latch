@@ -22,7 +22,8 @@ private func coldTask(_ queued: Double = 1020) -> ScheduledTask {
 
 private func recordCold(_ sample: SensorSnapshot, history: inout ColdHistory, state: inout SchedulerState) {
     state.record(sample)
-    history.observe(sample, state: &state)
+    let lastCompletion = state.jobs.lazy.filter(\.complete).map(\.updatedAt).max()
+    history.observe(sample, state: &state, lastCompletion: lastCompletion)
 }
 
 @Test func `recent idle cold history credits cooldown but never quiet admission`() {

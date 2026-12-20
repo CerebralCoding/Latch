@@ -42,58 +42,50 @@ enum MCPDiagnostics {
         ]
     }
 
-    private static let encoder = JSONEncoder()
-    private static let decoder = JSONDecoder()
-
     static func page(state: SchedulerState, view: SchedulerView, arguments: MCPArguments) throws -> MCPValue {
         let scope = try arguments.text("scope", default: "outstanding", maximum: 16)
         guard ["outstanding", "history"].contains(scope) else {
             throw MCPFailure.invalid("scope must be outstanding or history")
         }
         let limit = Int(try arguments.number("limit", default: 20, range: 1...50, integer: true))
-        let isHistory = scope == "history"
+        let descending = scope == "history"
         var cursor: Cursor?
         if arguments.values["cursor"] != nil {
             let text = try arguments.text("cursor", maximum: 1024)
-            guard let data = Data(base64Encoded: text), let decoded = try? decoder.decode(Cursor.self, from: data),
+            guard let data = Data(base64Encoded: text),
+                let decoded = try? JSONDecoder().decode(Cursor.self, from: data),
                 decoded.scope == scope, decoded.createdAt.timeIntervalSinceReferenceDate.isFinite,
                 UUID(uuidString: decoded.jobID) != nil
             else { throw MCPFailure.invalid("invalid cursor for this scope") }
             cursor = decoded
         }
+        func comesBefore(_ lhs: (Date, String), _ rhs: (Date, String)) -> Bool {
+            if lhs.0 == rhs.0 { return descending ? lhs.1 > rhs.1 : lhs.1 < rhs.1 }
+            return descending ? lhs.0 > rhs.0 : lhs.0 < rhs.0
+        }
+        func afterCursor(_ createdAt: Date, _ id: String) -> Bool {
+            guard let cursor else { return true }
+            return comesBefore((cursor.createdAt, cursor.jobID), (createdAt, id))
+        }
         let total: Int
         let page: [JobSummary]
         let hasMore: Bool
-        if isHistory {
+        if descending {
             var count = 0
             var filtered: [DurableJobRecord] = []
             for record in state.jobs where record.complete {
                 count += 1
-                if let cursor {
-                    let after =
-                        record.createdAt == cursor.createdAt
-                        ? record.id < cursor.jobID : record.createdAt < cursor.createdAt
-                    guard after else { continue }
-                }
-                filtered.append(record)
+                if afterCursor(record.createdAt, record.id) { filtered.append(record) }
             }
             total = count
-            filtered.sort {
-                $0.createdAt == $1.createdAt ? $0.id > $1.id : $0.createdAt > $1.createdAt
-            }
+            filtered.sort { comesBefore(($0.createdAt, $0.id), ($1.createdAt, $1.id)) }
             hasMore = filtered.count > limit
             page = filtered.prefix(limit).map { JobSummary(record: $0, observedAt: view.observedAt) }
         } else {
             let all = view.jobs
             total = all.count
-            var filtered = all.filter { item in
-                guard let cursor else { return true }
-                return item.createdAt == cursor.createdAt
-                    ? item.jobID > cursor.jobID : item.createdAt > cursor.createdAt
-            }
-            filtered.sort {
-                $0.createdAt == $1.createdAt ? $0.jobID < $1.jobID : $0.createdAt < $1.createdAt
-            }
+            var filtered = all.filter { afterCursor($0.createdAt, $0.jobID) }
+            filtered.sort { comesBefore(($0.createdAt, $0.jobID), ($1.createdAt, $1.jobID)) }
             hasMore = filtered.count > limit
             page = Array(filtered.prefix(limit))
         }
@@ -103,7 +95,7 @@ enum MCPDiagnostics {
         ]
         if hasMore, let last = page.last {
             result["nextCursor"] = .string(
-                try encoder.encode(Cursor(scope: scope, createdAt: last.createdAt, jobID: last.jobID))
+                try JSONEncoder().encode(Cursor(scope: scope, createdAt: last.createdAt, jobID: last.jobID))
                     .base64EncodedString())
         }
         return .object(result)

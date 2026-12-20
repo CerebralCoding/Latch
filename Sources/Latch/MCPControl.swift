@@ -80,7 +80,7 @@ struct MCPControl: Codable, Equatable {
 }
 
 extension DurableJobs {
-    private func withControlsLock<T>(_ id: String, _ body: () throws -> T) throws -> T {
+    func withControlsLock<T>(_ id: String, _ body: () throws -> T) throws -> T {
         let lock = try FileLatch(path: file(id, "controls.lock").path)
         try lock.acquire(shared: false, timeout: nil)
         return try withExtendedLifetime(lock) { try body() }
@@ -88,7 +88,7 @@ extension DurableJobs {
 
     func controls(_ id: String) throws -> [MCPControl] {
         do {
-            return try JSONDecoder().decode([MCPControl].self, from: Data(contentsOf: file(id, "controls.json")))
+            return try JSONStore.decode([MCPControl].self, from: file(id, "controls.json"))
         } catch CocoaError.fileReadNoSuchFile { return [] }
     }
 
@@ -141,7 +141,6 @@ extension DurableJobs {
     }
 
     func claimControls(_ id: String) throws -> [MCPControl] {
-        // Fast path: skip locking when no controls file exists for this job.
         guard access(file(id, "controls.json").path, F_OK) == 0 else { return [] }
         return try withControlsLock(id) {
             var controls = try controls(id)
@@ -179,13 +178,18 @@ extension DurableJobs {
     }
 
     func forgetControl(_ controlID: String, id: String) throws {
-        try withControlsLock(id) {
-            var controls = try controls(id)
-            guard let control = controls.first(where: { $0.id == controlID }), control.complete else {
-                throw MCPFailure.invalid("only completed control receipts can be forgotten")
+        try scheduler.transaction { state in
+            guard state.jobs.contains(where: { $0.id == id }) else {
+                throw MCPFailure.invalid("Unknown jobID")
             }
-            controls.removeAll { $0.id == controlID }
-            try writeControls(id, controls)
+            try withControlsLock(id) {
+                var controls = try controls(id)
+                guard let control = controls.first(where: { $0.id == controlID }), control.complete else {
+                    throw MCPFailure.invalid("only completed control receipts can be forgotten")
+                }
+                controls.removeAll { $0.id == controlID }
+                try writeControls(id, controls)
+            }
         }
     }
 }

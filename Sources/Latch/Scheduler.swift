@@ -235,13 +235,12 @@ final class Scheduler {
             }
             do {
                 let sample = try collect()
-                let lastCompletion = cachedState?.lastCompletion
-                try transaction {
-                    $0.record(sample, workloadActive: state.hasActiveWork)
+                try transactionWithCompletion { state, completion in
+                    state.record(sample, workloadActive: state.hasActiveWork)
                     if state.hasActiveWork {
                         coldHistory = ColdHistory()
                     } else {
-                        coldHistory.observe(sample, state: &$0, lastCompletion: lastCompletion)
+                        coldHistory.observe(sample, state: &state, lastCompletion: completion)
                     }
                 }
             } catch {
@@ -258,6 +257,10 @@ final class Scheduler {
     }
 
     func transaction<T>(_ body: (inout SchedulerState) throws -> T) throws -> T {
+        try transactionWithCompletion { state, _ in try body(&state) }
+    }
+
+    private func transactionWithCompletion<T>(_ body: (inout SchedulerState, Date?) throws -> T) throws -> T {
         let mutex = try FileLatch(path: directory.appendingPathComponent("state.lock").path)
         try mutex.acquire(shared: false, timeout: nil)
         return try withExtendedLifetime(mutex) {
@@ -312,7 +315,7 @@ final class Scheduler {
                 }
             }
             state.tasks = live
-            let result = try body(&state)
+            let result = try body(&state, lastCompletion)
             if let identity, state == original {
                 let cachedJobs = try jobsJSON ?? sortedEncoder.encode(state.jobs)
                 cachedState = (identity, state, unfinishedJobs, cachedJobs, lastCompletion)

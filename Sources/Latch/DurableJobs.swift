@@ -140,23 +140,26 @@ final class DurableJobs {
         try scheduler.transaction { state in
             guard let record = state.jobs.first(where: { $0.id == id }) else { return }
             guard record.complete else { throw MCPFailure.invalid("Only completed jobs can be forgotten") }
-            state.jobs.removeAll { $0.id == id }
-            for suffix in [
-                "result.json", "cancel", "status.json", "request.json", "supervisor.lock", "controls.json",
-                "controls.lock", "output.json",
-            ] {
-                try? FileManager.default.removeItem(at: file(id, suffix))
-            }
-            let leaseURL = scheduler.directory.appendingPathComponent(id + ".lease")
-            if let lease = try? FileLatch(path: leaseURL.path), (try? lease.acquire(shared: false, timeout: 0)) != nil {
-                withExtendedLifetime(lease) { try? FileManager.default.removeItem(at: leaseURL) }
+            try withControlsLock(id) {
+                state.jobs.removeAll { $0.id == id }
+                for suffix in [
+                    "result.json", "cancel", "status.json", "request.json", "supervisor.lock", "controls.json",
+                    "controls.lock", "output.json",
+                ] {
+                    try? FileManager.default.removeItem(at: file(id, suffix))
+                }
+                let leaseURL = scheduler.directory.appendingPathComponent(id + ".lease")
+                if let lease = try? FileLatch(path: leaseURL.path),
+                    (try? lease.acquire(shared: false, timeout: 0)) != nil
+                {
+                    withExtendedLifetime(lease) { try? FileManager.default.removeItem(at: leaseURL) }
+                }
             }
         }
     }
 
     func recover(executable: URL, jobs knownJobs: [DurableJobRecord]? = nil) throws {
-        let list = try knownJobs ?? records()
-        for record in list where !record.complete {
+        for record in try knownJobs ?? records() where !record.complete {
             try launch(record.id, executable: executable)
         }
     }

@@ -132,13 +132,17 @@ final class MCPExecution {
     var inputOpen = false
     var pendingInput: [MCPControl] = []
     var liveOutput = MCPLiveOutput()
+    private struct CachedStatus {
+        let identity: FileIdentity
+        let status: MCPWorkerStatus
+        let plan: MCPValue?
+        let admissionSensors: MCPValue?
+        let admission: MCPValue?
+    }
+
     let statusURL: URL
     let requestURL: URL
-    private var cachedStatus:
-        (
-            identity: FileIdentity, status: MCPWorkerStatus,
-            plan: MCPValue?, admissionSensors: MCPValue?, admission: MCPValue?
-        )?
+    private var cachedStatus: CachedStatus?
     var stdoutOpen = true
     var stderrOpen = true
     var stdoutData = Data()
@@ -328,24 +332,24 @@ final class MCPExecution {
         }
     }
 
-    private func currentStatus() throws -> (
-        status: MCPWorkerStatus, plan: MCPValue?, admissionSensors: MCPValue?, admission: MCPValue?
-    )? {
+    private func currentStatus() throws -> CachedStatus? {
         guard let identity = try? FileIdentity.read(statusURL.path) else {
             cachedStatus = nil
             return nil
         }
         if let cachedStatus, cachedStatus.identity == identity {
-            return (cachedStatus.status, cachedStatus.plan, cachedStatus.admissionSensors, cachedStatus.admission)
+            return cachedStatus
         }
         guard let data = try? Data(contentsOf: statusURL),
             let decoded = try? JSONDecoder().decode(MCPWorkerStatus.self, from: data)
         else { return nil }
-        let plan = try decoded.plan.map { try MCPValue.encoded($0) }
-        let sensors = try decoded.admissionSensors.map { try MCPValue.encoded($0) }
-        let admission = try decoded.admission.map { try MCPValue.encoded($0) }
-        cachedStatus = (identity, decoded, plan, sensors, admission)
-        return (decoded, plan, sensors, admission)
+        let entry = CachedStatus(
+            identity: identity, status: decoded,
+            plan: try decoded.plan.map { try MCPValue.encoded($0) },
+            admissionSensors: try decoded.admissionSensors.map { try MCPValue.encoded($0) },
+            admission: try decoded.admission.map { try MCPValue.encoded($0) })
+        cachedStatus = entry
+        return entry
     }
 
     func result(includeOutput: Bool) throws -> MCPValue {

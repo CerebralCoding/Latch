@@ -440,8 +440,7 @@ final class MCPServer {
                     throw MCPFailure.invalid("Job still has pending requests")
                 }
                 try store.forget(jobID)
-                jobs.removeValue(forKey: jobID)
-                tasks.removeValue(forKey: jobID)
+                evictJob(jobID)
                 try toolResult(id: id, value: ["forgotten": true])
             } else {
                 let timeout = try input.number("timeoutSeconds", default: 25, range: 0...600)
@@ -557,11 +556,15 @@ final class MCPServer {
             for waiter in forgotten {
                 try failure(id: waiter.requestID, code: -32602, message: "Job was forgotten by another connection")
             }
-            jobs.removeValue(forKey: id)
-            tasks.removeValue(forKey: id)
-            outputCache.removeValue(forKey: id)
-            controlsCache.removeValue(forKey: id)
+            evictJob(id)
         }
+    }
+
+    private func evictJob(_ id: String) {
+        jobs.removeValue(forKey: id)
+        tasks.removeValue(forKey: id)
+        outputCache.removeValue(forKey: id)
+        controlsCache.removeValue(forKey: id)
     }
 
     private func job(_ id: String) throws -> MCPJob? {
@@ -594,10 +597,7 @@ final class MCPServer {
         let pending = Set(waiters.map(\.jobID))
         for (id, job) in jobs
         where job.complete && !retained.contains(id) && !pending.contains(id) && tasks[id]?.terminal != false {
-            jobs.removeValue(forKey: id)
-            tasks.removeValue(forKey: id)
-            outputCache.removeValue(forKey: id)
-            controlsCache.removeValue(forKey: id)
+            evictJob(id)
         }
     }
 
@@ -659,34 +659,29 @@ final class MCPServer {
         }
     }
 
-    private func readOutput(_ id: String) throws -> MCPLiveOutput {
-        let store = try connection.get().store
-        let url = store.file(id, "output.json")
+    private func identityCached<T: Decodable>(
+        _ cache: inout [String: (identity: FileIdentity, value: T)],
+        id: String, suffix: String, missing: T
+    ) throws -> T {
+        let url = try connection.get().store.file(id, suffix)
         guard let identity = try FileIdentity.read(url.path) else {
-            outputCache.removeValue(forKey: id)
-            return MCPLiveOutput()
+            cache.removeValue(forKey: id)
+            return missing
         }
-        if let cached = outputCache[id], cached.identity == identity {
+        if let cached = cache[id], cached.identity == identity {
             return cached.value
         }
-        let value = try JSONStore.decode(MCPLiveOutput.self, from: url)
-        outputCache[id] = (identity, value)
+        let value = try JSONStore.decode(T.self, from: url)
+        cache[id] = (identity, value)
         return value
     }
 
+    private func readOutput(_ id: String) throws -> MCPLiveOutput {
+        try identityCached(&outputCache, id: id, suffix: "output.json", missing: MCPLiveOutput())
+    }
+
     private func cachedControls(_ id: String) throws -> [MCPControl] {
-        let store = try connection.get().store
-        let url = store.file(id, "controls.json")
-        guard let identity = try FileIdentity.read(url.path) else {
-            controlsCache.removeValue(forKey: id)
-            return []
-        }
-        if let cached = controlsCache[id], cached.identity == identity {
-            return cached.value
-        }
-        let value = try JSONStore.decode([MCPControl].self, from: url)
-        controlsCache[id] = (identity, value)
-        return value
+        try identityCached(&controlsCache, id: id, suffix: "controls.json", missing: [])
     }
 
     private func progress(_ params: MCPValue) throws -> MCPProgress? {
@@ -776,26 +771,23 @@ final class MCPServer {
     }
 
     private func finishWaiters(now: Double) throws {
+        let snapshot = waiters
         var remaining: [Waiter] = []
-        remaining.reserveCapacity(waiters.count)
+        remaining.reserveCapacity(snapshot.count)
         var finished: [Waiter] = []
-        var outputs: [String: MCPLiveOutput] = [:]
-        var controlsByJob: [String: [MCPControl]] = [:]
-        for waiter in waiters {
+        var index = 0
+        while index < snapshot.count {
+            let waiter = snapshot[index]
+            index += 1
             guard let job = jobs[waiter.jobID] else {
                 remaining.append(waiter)
                 continue
             }
             let expired = waiter.deadline.map { $0 <= now } ?? false
             if waiter.kind == .control {
-                let list =
-                    try controlsByJob[waiter.jobID]
-                    ?? {
-                        let loaded = try cachedControls(waiter.jobID)
-                        controlsByJob[waiter.jobID] = loaded
-                        return loaded
-                    }()
+                let list = try cachedControls(waiter.jobID)
                 guard let control = list.first(where: { $0.id == waiter.controlID }) else {
+                    waiters = remaining + snapshot[index...]
                     try failure(id: waiter.requestID, code: -32602, message: "Control receipt was forgotten")
                     continue
                 }
@@ -803,17 +795,12 @@ final class MCPServer {
                     remaining.append(waiter)
                     continue
                 }
+                waiters = remaining + snapshot[index...]
                 try toolResult(
                     id: waiter.requestID, value: control.value(jobID: job.id),
                     isError: control.complete && control.state != "delivered")
             } else if waiter.kind == .output {
-                let output =
-                    try outputs[waiter.jobID]
-                    ?? {
-                        let loaded = try readOutput(waiter.jobID)
-                        outputs[waiter.jobID] = loaded
-                        return loaded
-                    }()
+                let output = try readOutput(waiter.jobID)
                 if !job.complete, !expired, output.stdoutEnd == waiter.stdoutOffset,
                     output.stderrEnd == waiter.stderrOffset
                 {
@@ -824,6 +811,7 @@ final class MCPServer {
                     stdoutOffset: waiter.stdoutOffset, stderrOffset: waiter.stderrOffset, complete: job.complete
                 ).object!
                 value["jobID"] = .string(job.id)
+                waiters = remaining + snapshot[index...]
                 try toolResult(id: waiter.requestID, value: .object(value))
             } else if job.complete || expired {
                 finished.append(waiter)
@@ -831,8 +819,10 @@ final class MCPServer {
                 remaining.append(waiter)
             }
         }
-        waiters = remaining
-        for waiter in finished {
+        waiters = remaining + finished
+        for offset in finished.indices {
+            let waiter = finished[offset]
+            waiters = remaining + finished[(offset + 1)...]
             guard let job = jobs[waiter.jobID] else { continue }
             if waiter.kind == .taskCancel, let task = tasks[waiter.jobID] {
                 try respond(id: waiter.requestID, result: task.value())

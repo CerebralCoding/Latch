@@ -27,15 +27,6 @@ enum PosixSpawn {
         return try body(&argvPointers, &envPointers)
     }
 
-    static func addNullStdio(to actions: inout posix_spawn_file_actions_t?, context: String) throws {
-        for fd in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
-            try check(
-                posix_spawn_file_actions_addopen(
-                    &actions, fd, "/dev/null", fd == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0),
-                context)
-        }
-    }
-
     static func spawnDaemon(
         executable: String, arguments: [String], inherit descriptors: [Int32],
         environment: [String: String] = ProcessInfo.processInfo.environment, context: String
@@ -46,7 +37,12 @@ enum PosixSpawn {
         defer { posix_spawn_file_actions_destroy(&actions) }
         try check(posix_spawnattr_init(&attributes), context)
         defer { posix_spawnattr_destroy(&attributes) }
-        try addNullStdio(to: &actions, context: context)
+        for fd in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
+            try check(
+                posix_spawn_file_actions_addopen(
+                    &actions, fd, "/dev/null", fd == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0),
+                context)
+        }
         for fd in descriptors { try check(posix_spawn_file_actions_addinherit_np(&actions, fd), context) }
         try check(posix_spawnattr_setpgroup(&attributes, 0), context)
         var mask = sigset_t(0)

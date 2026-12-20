@@ -1,6 +1,15 @@
 import Foundation
 
 enum CLIHelp {
+    private static let tailOptions = """
+          --owner NAME              Caller label (1–128 bytes; fallback: LATCH_OWNER)
+          --session ID              Session label (1–128 bytes; fallback: LATCH_SESSION_ID)
+          --timeout SECONDS         Max admission wait (never limits runtime); --no-wait fails immediately
+          --stall-timeout SECONDS   Exit 73 when unmanaged memory stays short (default 300; 0 waits forever)
+          --standalone              Skip the running scheduler service
+          --file PATH               Lock file override
+        """
+
     static let overview = """
         Latch — FIFO workload scheduler for agents and humans sharing an Apple Silicon Mac.
 
@@ -165,59 +174,47 @@ enum CLIHelp {
                 Reconnect MCP hosts after replacement; retained results remain available by job ID.
                 Never submit installation or update commands through Latch itself.
                 """
-        case .run, .benchmark:
-            let commonOptions = """
+        case .run:
+            return """
+                Usage: latch run [--name NAME] [--exclusive]
+                       [--cpu CORES] [--memory-mib MIB] [--gpu] [--io] [--bandwidth]
+                       [--owner NAME] [--session ID] [--timeout SECONDS | --no-wait]
+                       [--stall-timeout SECONDS] [--standalone] [--file PATH] -- COMMAND [ARG...]
+
+                Queue and protect a finite foreground command with FIFO admission.
+                Default class is ordinary (concurrent within capacity, no temperature guard or quiet window).
+                Add --exclusive when overlap would corrupt results (shared fixtures, fixed ports, etc.).
+                OS thermalState == nominal and normal memory pressure still apply.
+                Use 'latch benchmark' for latency, throughput, or profiling runs that need cooling and a quiet window.
+                Correctness tests, accuracy evaluations, and model-quality checks use 'latch run', not 'latch benchmark'.
+
+                Defaults: ordinary (concurrent), 1 CPU core, 512 MiB, no temperature guard, stall timeout 300s.
+
+                Options
                   --name NAME               Job label shown in list/view/tui (1–128 chars; default: COMMAND)
+                  --exclusive               Wait for all other Latch jobs to drain before starting
                   --cpu CORES               Peak CPU cores to reserve (advisory; match command worker flags)
                   --memory-mib MIB          Additional MiB the job allocates (do not count resident servers)
                   --gpu | --io | --bandwidth
-                                            Declare GPU, disk I/O, or memory bandwidth usage
+                                            Reserve shared GPU, disk I/O, or memory bandwidth on concurrent runs
+                \(Self.tailOptions)
+
+                Examples
+                  latch run --name build --cpu 8 --memory-mib 16384 -- swift build
+                  latch run --gpu --memory-mib 8192 -- ./correctness-test
+                  latch run --exclusive --name port-8080 -- ./integration-test
+
+                Notes for agents
+                  - Finite commands only; never submit dev servers, watchers, or daemons.
+                  - Everything after -- goes verbatim to COMMAND (including its flags).
+                  - Do not nest Latch calls inside a running Latch job (it can deadlock behind itself).
+                  - Check progress with 'latch list --json' or 'latch view --json' (cached; never actively samples).
+                  - Exit 64: bad usage or request exceeds machine capacity (cores or memory minus 10% reserve).
+                  - Exit 73: unsatisfiable memory shortfall held outside Latch; do not resubmit unchanged.
+                  - Replaced 'latch schedule' (--mode batch is now default; --mode isolated is --exclusive).
+                \(file)
                 """
-            let tailOptions = """
-                  --owner NAME              Caller label (1–128 bytes; fallback: LATCH_OWNER)
-                  --session ID              Session label (1–128 bytes; fallback: LATCH_SESSION_ID)
-                  --timeout SECONDS         Max admission wait (never limits runtime); --no-wait fails immediately
-                  --stall-timeout SECONDS   Exit 73 when unmanaged memory stays short (default 300; 0 waits forever)
-                  --standalone              Skip the running scheduler service
-                  --file PATH               Lock file override
-                """
-            if command == .run {
-                return """
-                    Usage: latch run [--name NAME] [--exclusive]
-                           [--cpu CORES] [--memory-mib MIB] [--gpu] [--io] [--bandwidth]
-                           [--owner NAME] [--session ID] [--timeout SECONDS | --no-wait]
-                           [--stall-timeout SECONDS] [--standalone] [--file PATH] -- COMMAND [ARG...]
-
-                    Queue and protect a finite foreground command with FIFO admission.
-                    Default class is ordinary (concurrent within capacity, no temperature guard or quiet window).
-                    Add --exclusive when overlap would corrupt results (shared fixtures, fixed ports, etc.).
-                    OS thermalState == nominal and normal memory pressure still apply.
-                    Use 'latch benchmark' for latency, throughput, or profiling runs that need cooling and a quiet window.
-                    Correctness tests, accuracy evaluations, and model-quality checks use 'latch run', not 'latch benchmark'.
-
-                    Defaults: ordinary (concurrent), 1 CPU core, 512 MiB, no temperature guard, stall timeout 300s.
-
-                    Options
-                    \(commonOptions)
-                      --exclusive               Wait for all other Latch jobs to drain before starting
-                    \(tailOptions)
-
-                    Examples
-                      latch run --name build --cpu 8 --memory-mib 16384 -- swift build
-                      latch run --gpu --memory-mib 8192 -- ./correctness-test
-                      latch run --exclusive --name port-8080 -- ./integration-test
-
-                    Notes for agents
-                      - Finite commands only; never submit dev servers, watchers, or daemons.
-                      - Everything after -- goes verbatim to COMMAND (including its flags).
-                      - Do not nest Latch calls inside a running Latch job (it can deadlock behind itself).
-                      - Check progress with 'latch list --json' or 'latch view --json' (cached; never actively samples).
-                      - Exit 64: bad usage or request exceeds machine capacity (cores or memory minus 10% reserve).
-                      - Exit 73: unsatisfiable memory shortfall held outside Latch; do not resubmit unchanged.
-                      - Replaced 'latch schedule' (--mode batch is now default; --mode isolated is --exclusive).
-                    \(file)
-                    """
-            }
+        case .benchmark:
             return """
                 Usage: latch benchmark [--name NAME]
                        [--cpu CORES] [--memory-mib MIB] [--gpu] [--io] [--bandwidth]
@@ -232,11 +229,15 @@ enum CLIHelp {
                 Defaults: exclusive, 1 CPU core, 512 MiB, CPU/GPU <=50°C for 10s, adaptive quiet window, stall timeout 300s.
 
                 Options
-                \(commonOptions)
+                  --name NAME               Job label shown in list/view/tui (1–128 chars; default: COMMAND)
+                  --cpu CORES               Peak CPU cores to reserve (advisory)
+                  --memory-mib MIB          Additional MiB the job allocates (do not count resident servers)
+                  --gpu | --io | --bandwidth
+                                            Declare GPU, disk I/O, or memory bandwidth usage
                   --max-cpu-temp C          CPU temperature ceiling (1–125°C; default 50)
                   --max-gpu-temp C          GPU temperature ceiling (1–125°C; default 50)
                   --cooldown SECONDS        Continuous seconds below ceilings before start (0–3600; default 10)
-                \(tailOptions)
+                \(Self.tailOptions)
 
                 Examples
                   latch benchmark --name tok-s --cpu 8 --memory-mib 8192 -- ./bench

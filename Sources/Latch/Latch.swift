@@ -150,7 +150,8 @@ struct Latch {
                     print("held")
                     exit(75)
                 }
-            default:
+            case .run, .benchmark, .help, .sensors, .service, .view, .mcp, .update, .rollback, .version,
+                .list, .prioritize, .clear, .stop, .about, .tui:
                 break
             }
         } catch let error as LatchError {
