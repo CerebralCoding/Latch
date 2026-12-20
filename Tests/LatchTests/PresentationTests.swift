@@ -158,6 +158,7 @@ private func presentationView(_ state: SchedulerState, now: Double = 10, running
         submission: try MCPSubmission([
             "requestKey": "presentation-test", "name": "build\n\u{1B}[31m\u{202e}",
             "executable": "/usr/bin/true", "workingDirectory": .string(fixture.directory.path),
+            "classification": "exclusive",
         ]))
     let view = presentationView(SchedulerState(jobs: [record]))
     #expect(view.jobs.count == 1)

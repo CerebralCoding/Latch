@@ -321,6 +321,7 @@ func `rejects an invalid stall timeout`(arguments: [String]) {
     let id = UUID().uuidString
     let submission = try MCPSubmission([
         "requestKey": "recovered", "name": "recovered", "executable": "/usr/bin/true", "workingDirectory": "/",
+        "classification": "ordinary",
     ])
     try scheduler.transaction { state in
         state.jobs = [DurableJobRecord(id: id, submission: submission)]

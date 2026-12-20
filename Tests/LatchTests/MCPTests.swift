@@ -123,6 +123,7 @@ private final class MCPClient {
             "requestKey": .string(retained.submission.requestKey), "name": .string(retained.submission.name),
             "executable": .string(retained.submission.executable),
             "workingDirectory": .string(f.fixture.directory.path),
+            "classification": .string(retained.submission.classification.rawValue),
         ])
     #expect(try jobID(retry) == retained.id)
     let result = try client.tool("latch_wait", arguments: ["jobID": .string(retained.id), "timeoutSeconds": 0])
@@ -281,6 +282,7 @@ private func checkpointState(_ client: MCPClient, id: String, state: String, ite
     try withExtendedLifetime(service) {
         let client = try MCPClient(fixture: fixture)
         var arguments = try #require(interactiveSubmission(fixture, mode: "checkpoints", input: "pipe").object)
+        arguments["classification"] = "benchmark"
         arguments["checkpoints"] = true
         let id = try jobID(client.tool("latch_submit", arguments: .object(arguments)))
         try admission(scheduler)
@@ -336,6 +338,7 @@ func `parked checkpoints survive reconnect and handle cancellation or supervisor
     try withExtendedLifetime(service) {
         let client = try MCPClient(fixture: fixture)
         var arguments = submission(fixture, mode: "checkpoints").object!
+        arguments["classification"] = "benchmark"
         arguments["checkpoints"] = true
         let id = try jobID(client.tool("latch_submit", arguments: .object(arguments)))
         try admission(scheduler)
@@ -740,6 +743,7 @@ private func submission(
             fixture.executable.deletingLastPathComponent().appendingPathComponent("LatchTestWorkload").path),
         "arguments": .array(([mode] + arguments).map(MCPValue.string)),
         "workingDirectory": .string(fixture.directory.path),
+        "classification": "exclusive",
     ]
 }
 
@@ -933,6 +937,7 @@ private func jobID(_ response: MCPValue) throws -> String {
         let submission: MCPValue = [
             "requestKey": .string(UUID().uuidString), "name": "clear-me", "executable": "/usr/bin/touch",
             "arguments": [.string(marker.path)], "workingDirectory": .string(fixture.directory.path),
+            "classification": "exclusive",
         ]
         let b = try jobID(client.tool("latch_submit", arguments: submission))
         let c = try jobID(
@@ -1088,6 +1093,10 @@ private func jobID(_ response: MCPValue) throws -> String {
             "columns",
             "rows", "checkpoints", "classification", "scopeToken", "owner", "sessionID",
         ])
+    #expect(properties["classification"]?["default"] == nil)
+    #expect(
+        tools[1]["inputSchema"]?["required"]
+            == .array(["name", "executable", "workingDirectory", "classification"].map(MCPValue.string)))
     #expect(try client.request("unknown")["error"]?["code"] == -32601)
     #expect(try client.tool("service_install")["error"]?["code"] == -32602)
     #expect(try client.tool("latch_view", arguments: ["unexpected": true])["error"]?["code"] == -32602)
@@ -1126,11 +1135,15 @@ private func jobID(_ response: MCPValue) throws -> String {
         ("executable", .string("relative")), ("arguments", .array([.string("nul\0byte")])),
         ("mode", .string("unsafe")), ("cooldownSeconds", .number(-1)),
         ("workingDirectory", .string("/missing/latch-test")),
+        ("classification", .null), ("checkpoints", .bool(true)),
     ] {
         var arguments = try #require(submission(fixture).object)
         arguments[key] = invalid
         #expect(try client.tool("latch_submit", arguments: .object(arguments))["error"]?["code"] == -32602)
     }
+    var missingClassification = try #require(submission(fixture).object)
+    missingClassification.removeValue(forKey: "classification")
+    #expect(try client.tool("latch_submit", arguments: .object(missingClassification))["error"]?["code"] == -32602)
     let missingService = try client.tool("latch_submit", arguments: submission(fixture))
     #expect(missingService["error"]?["code"] == -32000)
     #expect(missingService["error"]?["data"]?["reason"] == "scheduler_unavailable")

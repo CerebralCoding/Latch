@@ -2,7 +2,7 @@ import Foundation
 
 enum MCPTools {
     static let classificationGuidance = """
-        Would concurrent unrelated work invalidate the result, or merely make it finish later? Choose ordinary when it would merely finish later: independent builds, CPU/GPU correctness tests, numerical parity, accuracy evaluations, loss metrics, and model-quality checks can overlap. Using Metal, running inference, long duration, or serializing tests inside one process does not require machine-wide exclusivity. Choose exclusive only for a concrete conflict requiring exclusive execution without thermal gating, such as shared mutable fixtures or a fixed port. Choose benchmark only for machine-performance results invalidated by overlap or temperature: latency, throughput, resource consumption, or profiling. Correctness tests, accuracy scores, loss metrics, and model-quality evaluations are ordinary even when called benchmarks or evaluations. Omitted classification defaults conservatively to exclusive. Checkpoints always force benchmark admission (exclusive, CPU/GPU <=50°C for 10s, and a quiet window); ordinary and exclusive work have no temperature guard or quiet window (OS thermalState == nominal still applies).
+        Would concurrent unrelated work invalidate the result, or merely make it finish later? Choose ordinary when it would merely finish later: independent builds, CPU/GPU correctness tests, numerical parity, accuracy evaluations, loss metrics, and model-quality checks can overlap. Using Metal, running inference, long duration, or serializing tests inside one process does not require machine-wide exclusivity. Choose exclusive only for a concrete conflict requiring exclusive execution without thermal gating, such as shared mutable fixtures or a fixed port. Choose benchmark only for machine-performance results invalidated by overlap or temperature: latency, throughput, resource consumption, or profiling. Correctness tests, accuracy scores, loss metrics, and model-quality evaluations are ordinary even when called benchmarks or evaluations. classification is required. checkpoints=true requires classification=benchmark (exclusive, CPU/GPU <=50°C for 10s, and a quiet window); ordinary and exclusive work have no temperature guard or quiet window (OS thermalState == nominal still applies).
         """
 
     static let pendingGuidance = """
@@ -91,13 +91,13 @@ enum MCPTools {
                     "type": "string", "minLength": 1, "description": "Absolute existing directory for the workload.",
                 ],
                 "classification": [
-                    "type": "string", "enum": ["ordinary", "exclusive", "benchmark"], "default": "exclusive",
+                    "type": "string", "enum": ["ordinary", "exclusive", "benchmark"],
                     "description": .string(classificationGuidance),
                 ],
                 "checkpoints": [
                     "type": "boolean", "default": false,
                     "description":
-                        "Only for executables implementing Latch's checkpoint protocol, such as Swift executables using LatchSession. Keeps the process alive and gates each iteration; forces classification=benchmark.",
+                        "Only for executables implementing Latch's checkpoint protocol, such as Swift executables using LatchSession. Keeps the process alive and gates each iteration; requires classification=benchmark.",
                 ],
                 "input": [
                     "type": "string", "enum": ["closed", "pipe", "terminal"], "default": "closed",
@@ -106,7 +106,7 @@ enum MCPTools {
                 ],
                 "columns": ["type": "integer", "minimum": 1, "maximum": 1000, "default": 80],
                 "rows": ["type": "integer", "minimum": 1, "maximum": 1000, "default": 24],
-            ], required: ["name", "executable", "workingDirectory"], readOnly: false, openWorld: true),
+            ], required: ["name", "executable", "workingDirectory", "classification"], readOnly: false, openWorld: true),
         tool(
             "latch_wait",
             description:
@@ -298,10 +298,13 @@ struct MCPSubmission: Codable, Equatable {
             throw MCPFailure.invalid("arguments exceed 64 KiB")
         }
         checkpoints = try input.flag("checkpoints")
-        guard let declared = Classification(rawValue: try input.text("classification", default: "exclusive")) else {
+        guard let declared = Classification(rawValue: try input.text("classification")) else {
             throw MCPFailure.invalid("classification must be ordinary, exclusive, or benchmark")
         }
-        classification = checkpoints ? .benchmark : declared
+        guard !checkpoints || declared == .benchmark else {
+            throw MCPFailure.invalid("checkpoints require classification=benchmark")
+        }
+        classification = declared
         self.input = try input.text("input", default: "closed")
         guard ["closed", "pipe", "terminal"].contains(self.input) else {
             throw MCPFailure.invalid("input must be closed, pipe, or terminal")

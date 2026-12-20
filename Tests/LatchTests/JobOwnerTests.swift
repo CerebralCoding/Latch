@@ -29,7 +29,7 @@ private func ownerTask(name: String = "build", owner: String? = nil, sessionID: 
 private func ownerSubmission(_ fixture: Fixture, key: String, extra: [String: MCPValue] = [:]) -> MCPValue {
     var value: [String: MCPValue] = [
         "requestKey": .string(key), "name": "owner-test", "executable": "/usr/bin/true",
-        "workingDirectory": .string(fixture.directory.path),
+        "workingDirectory": .string(fixture.directory.path), "classification": "exclusive",
     ]
     for (name, item) in extra { value[name] = item }
     return .object(value)

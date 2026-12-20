@@ -8,7 +8,7 @@ A build starting halfway through a benchmark can invalidate the measurement. Two
 
 Latch gives them one place to coordinate.
 
-Agents submit finite work to a shared scheduler instead of launching it directly. Latch decides when that work may start based on queue order, workload sensitivity, available capacity, memory pressure, thermal conditions, and machine activity. Ordinary jobs may overlap when doing so is safe, while sensitive work and measurements receive exclusive admission and, when necessary, wait for the machine to return to a suitable idle and thermal state.
+Agents submit finite work to a shared scheduler instead of launching it directly. Latch decides when that work may start based on queue order, workload classification, available capacity, memory pressure, thermal conditions, and machine activity. Ordinary jobs may overlap when doing so is safe, while exclusive work and benchmarks receive exclusive admission and benchmarks additionally wait for the machine to return to a suitable idle and thermal state.
 
 Latch is deliberately not an agent framework, sandbox, process manager, or distributed scheduler. It is a small coordination primitive for one Mac.
 
@@ -37,8 +37,8 @@ The agent only needs to describe what kind of work it wants to perform. Latch ow
 The resulting model is intentionally simple:
 
 - normal work can run concurrently when the machine has capacity;
-- sensitive work waits for exclusive access;
-- measurements additionally wait for controlled thermal and idle conditions;
+- exclusive work waits for exclusive access;
+- benchmarks additionally wait for controlled thermal and idle conditions;
 - finite jobs remain recoverable even if an agent disconnects;
 - agents coordinate through one scheduler instead of trying to coordinate with each other.
 
@@ -134,11 +134,11 @@ Choose based on what the result depends on:
 
 | Work | Submission | Admission |
 | --- | --- | --- |
-| Correctness tests, accuracy/loss scores, model-quality evaluations, builds with independent files and devices | `classification: "ordinary"`, `measurement: false` | May overlap; ordinary thermal guards |
-| Work requiring exclusive use of shared mutable resources | `classification: "sensitive"`, `measurement: false` | Exclusive; no measurement cooldown or quiet window |
-| Machine-performance measurements: latency, throughput, resource consumption, or profiling | `measurement: true` | Always sensitive: exclusive, cooled, and quiet |
+| Correctness tests, accuracy/loss scores, model-quality evaluations, builds with independent files and devices | `classification: "ordinary"` | May overlap; nominal OS thermal state, no temperature guard |
+| Work requiring exclusive use of shared mutable resources | `classification: "exclusive"` | Exclusive; nominal OS thermal state, no temperature guard or quiet window |
+| Machine-performance measurements: latency, throughput, resource consumption, or profiling | `classification: "benchmark"` | Exclusive; CPU/GPU <=50°C for 10s and adaptive quiet window |
 
-Would concurrent unrelated work invalidate the result, or merely make it finish later? Explicitly choose `ordinary`, `measurement: false` when it would merely finish later. Independent builds, CPU/GPU correctness checks, numerical parity, and model-quality evaluations can overlap. Using Metal, running inference, long duration, and serializing tests inside one process do not require machine-wide exclusivity. Use `sensitive` for a concrete conflict requiring exclusive execution, such as shared mutable fixtures or a fixed port; serialize your own conflicting operations without reserving the whole Mac when possible. Use `measurement: true` when overlap would invalidate a performance result. Names such as “benchmark” and incidental elapsed-time logging do not determine classification. Omitted classification defaults conservatively to `sensitive`. Measurements and checkpoints force sensitive admission even if `ordinary` is supplied.
+Would concurrent unrelated work invalidate the result, or merely make it finish later? Choose `ordinary` when it would merely finish later. Independent builds, CPU/GPU correctness checks, numerical parity, and model-quality evaluations can overlap. Using Metal, running inference, long duration, and serializing tests inside one process do not require machine-wide exclusivity. Use `exclusive` for a concrete conflict requiring exclusive execution, such as shared mutable fixtures or a fixed port; serialize your own conflicting operations without reserving the whole Mac when possible. Use `benchmark` when overlap or temperature would invalidate a performance result. Names such as “benchmark” and incidental elapsed-time logging do not determine classification. `classification` is required on every submission. `checkpoints: true` requires `classification: "benchmark"` and rejects any other value.
 
 - With a short host timeout, use `latch_submit`, then `latch_wait` on the returned `jobID`. Waits default to 25 seconds. When `complete` is false, wait on the same ID again; do not resubmit or poll diagnostics.
 - Prefer `latch_execute` when the host supports long requests or MCP tasks. It accepts the same submission arguments and waits for completion.
@@ -165,7 +165,7 @@ Tokens survive reconnects and are omitted from global diagnostics. Each agent mu
 
 Latch supports long **finite** jobs without a runtime limit. Submit builds, single-run tests, finite benchmarks/profiling, and inference or data processing that exits when finished.
 
-Do not submit development servers (`npm run dev`, `vite`, `next dev`), preview/HTTP servers, watch modes, REPLs, daemons or persistent model servers. They block measurements and service updates indefinitely. Manage persistent services separately with their normal lifecycle tools. Cancel accidentally persistent or abandoned jobs with `latch_cancel`, then confirm completion with `latch_wait`.
+Do not submit development servers (`npm run dev`, `vite`, `next dev`), preview/HTTP servers, watch modes, REPLs, daemons or persistent model servers. They block benchmarks and service updates indefinitely. Manage persistent services separately with their normal lifecycle tools. Cancel accidentally persistent or abandoned jobs with `latch_cancel`, then confirm completion with `latch_wait`.
 
 Keep the workload in its submitted foreground process. Do not detach it, background it, nest Latch scheduling, create another queue to bypass contention, or insert cooling sleeps. Interactive input must complete a finite task. Only control, cancel or forget work within your authorized task: Latch is a cooperative single-user tool, not an authentication boundary or execution sandbox.
 
@@ -316,7 +316,7 @@ Latch tells the submitter when waiting cannot help, instead of leaving the job q
 | `capacity` | The request asks for more than the machine could ever grant: more cores than it has, or more memory than its total minus the 10% reserve. Current load is irrelevant. | Refused before queueing. Exit 64, `latch: capacity: ...`. |
 | `unsatisfiable` | The job heads the queue and is short of memory that no Latch job holds: nothing Latch runs, parks or cancels could release it, and sensors are current. | Ends once the shortfall has stood for the stall timeout, and leaves the queue so the next job can be admitted. Exit 73, `latch: unsatisfiable: ...` with the memory needed and available. |
 
-`--stall-timeout SECONDS` sets the grace period for `run` and `benchmark`. It defaults to 300 seconds, which rides out transient pressure and a process that is still exiting; `0` waits indefinitely, as before. Heat, memory pressure, temperature guards and measurement quiet windows are not stalls: they clear on their own and keep waiting. So does a shortfall while any Latch job runs or holds memory, because that job will finish. A model server or other process outside Latch that holds the memory is the typical cause.
+`--stall-timeout SECONDS` sets the grace period for `run` and `benchmark`. It defaults to 300 seconds, which rides out transient pressure and a process that is still exiting; `0` waits indefinitely, as before. Heat, memory pressure, temperature guards and benchmark quiet windows are not stalls: they clear on their own and keep waiting. So does a shortfall while any Latch job runs or holds memory, because that job will finish. A model server or other process outside Latch that holds the memory is the typical cause.
 
 While the shortfall stands, `latch list` and `latch view` show the job as `queued (stalled)` with the shortfall in its admission detail. In `--json` output and the MCP `latch_view` and `latch_jobs` results `state` stays `queued` and a `stalled` object carries `kind`, `neededMiB`, `headroomMiB`, `since`, `elapsedSeconds` and `remainingSeconds` (absent when the timeout is 0). A pending `latch_wait` repeats the wording in its progress message. MCP agents cannot declare memory, so only the `unsatisfiable` case reaches them, with the default timeout. Checkpoint jobs are not ended this way.
 
@@ -380,7 +380,7 @@ Pending MCP results confirm acceptance and direct the agent to keep waiting on t
 
 ### Sensor sampling
 
-The shared sensor collector samples every second, whether idle or running jobs, including exclusive measurements and draining. Readings collected during running work update diagnostics and the TUI but do not contribute to idle calibration or measurement quiet windows and cooldown credit. Inspection reuses these readings without starting another sampler or reserving admission.
+The shared sensor collector samples every second, whether idle or running jobs, including exclusive work, benchmarks, and draining. Readings collected during running work update diagnostics and the TUI but do not contribute to idle calibration or benchmark quiet windows and cooldown credit. Inspection reuses these readings without starting another sampler or reserving admission.
 
 Native GPU/ANE and temperature sensors use private Apple interfaces based on [macmon](https://github.com/vladkens/macmon), and availability can vary by machine or sandbox.
 
@@ -388,7 +388,7 @@ All participants must cooperate. Sensors can detect unrelated activity before ad
 
 ## Benchmark checkpoints
 
-For repeated benchmarks with cooling between iterations, the executable must implement the checkpoint protocol. Submit it once with `checkpoints: true`, which forces measurement isolation, then wait on the same `jobID`. Ordinary executables must omit this flag: a loop alone does not create new admission boundaries.
+For repeated benchmarks with cooling between iterations, the executable must implement the checkpoint protocol. Submit it once with `classification: "benchmark"` and `checkpoints: true`, then wait on the same `jobID`. Ordinary executables must omit this flag: a loop alone does not create new admission boundaries.
 
 ### Swift integration
 
