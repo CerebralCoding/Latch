@@ -40,6 +40,8 @@ final class MCPServer {
     private var jobs: [String: MCPJob] = [:]
     private var syncedRecords: [DurableJobRecord] = []
     private var activeJobIDs: Set<String> = []
+    private var outputCache: [String: (identity: FileIdentity, value: MCPLiveOutput)] = [:]
+    private var controlsCache: [String: (identity: FileIdentity, value: [MCPControl])] = [:]
     private var waiters: [Waiter] = []
     private var tasks: [String: MCPTask] = [:]
     private var directoryDescriptor: Int32 = -1
@@ -123,7 +125,7 @@ final class MCPServer {
                     beginClosing()
                     continue
                 }
-                if event.filter == Int16(EVFILT_PROC) || event.filter == Int16(EVFILT_VNODE) {
+                if event.filter == Int16(EVFILT_VNODE) {
                     continue
                 }
                 let descriptor = Int32(event.ident)
@@ -557,6 +559,8 @@ final class MCPServer {
             }
             jobs.removeValue(forKey: id)
             tasks.removeValue(forKey: id)
+            outputCache.removeValue(forKey: id)
+            controlsCache.removeValue(forKey: id)
         }
     }
 
@@ -584,6 +588,7 @@ final class MCPServer {
     }
 
     private func trimCompletedJobs() {
+        guard jobs.count > 64 else { return }
         let retained = Set(
             jobs.values.filter { $0.complete }.sorted { $0.lastAccess > $1.lastAccess }.prefix(64).map(\.id))
         let pending = Set(waiters.map(\.jobID))
@@ -591,6 +596,8 @@ final class MCPServer {
         where job.complete && !retained.contains(id) && !pending.contains(id) && tasks[id]?.terminal != false {
             jobs.removeValue(forKey: id)
             tasks.removeValue(forKey: id)
+            outputCache.removeValue(forKey: id)
+            controlsCache.removeValue(forKey: id)
         }
     }
 
@@ -654,9 +661,32 @@ final class MCPServer {
 
     private func readOutput(_ id: String) throws -> MCPLiveOutput {
         let store = try connection.get().store
-        do {
-            return try JSONDecoder().decode(MCPLiveOutput.self, from: Data(contentsOf: store.file(id, "output.json")))
-        } catch CocoaError.fileReadNoSuchFile { return MCPLiveOutput() }
+        let url = store.file(id, "output.json")
+        guard let identity = try FileIdentity.read(url.path) else {
+            outputCache.removeValue(forKey: id)
+            return MCPLiveOutput()
+        }
+        if let cached = outputCache[id], cached.identity == identity {
+            return cached.value
+        }
+        let value = try JSONStore.decode(MCPLiveOutput.self, from: url)
+        outputCache[id] = (identity, value)
+        return value
+    }
+
+    private func cachedControls(_ id: String) throws -> [MCPControl] {
+        let store = try connection.get().store
+        let url = store.file(id, "controls.json")
+        guard let identity = try FileIdentity.read(url.path) else {
+            controlsCache.removeValue(forKey: id)
+            return []
+        }
+        if let cached = controlsCache[id], cached.identity == identity {
+            return cached.value
+        }
+        let value = try JSONStore.decode([MCPControl].self, from: url)
+        controlsCache[id] = (identity, value)
+        return value
     }
 
     private func progress(_ params: MCPValue) throws -> MCPProgress? {
@@ -746,43 +776,62 @@ final class MCPServer {
     }
 
     private func finishWaiters(now: Double) throws {
-        let store = try connection.get().store
-        for waiter in waiters where waiter.kind == .control || waiter.kind == .output {
-            guard let job = jobs[waiter.jobID] else { continue }
+        var remaining: [Waiter] = []
+        remaining.reserveCapacity(waiters.count)
+        var finished: [Waiter] = []
+        var outputs: [String: MCPLiveOutput] = [:]
+        var controlsByJob: [String: [MCPControl]] = [:]
+        for waiter in waiters {
+            guard let job = jobs[waiter.jobID] else {
+                remaining.append(waiter)
+                continue
+            }
             let expired = waiter.deadline.map { $0 <= now } ?? false
             if waiter.kind == .control {
-                guard let control = try store.controls(waiter.jobID).first(where: { $0.id == waiter.controlID }) else {
-                    waiters.removeAll { $0.requestID == waiter.requestID }
+                let list =
+                    try controlsByJob[waiter.jobID]
+                    ?? {
+                        let loaded = try cachedControls(waiter.jobID)
+                        controlsByJob[waiter.jobID] = loaded
+                        return loaded
+                    }()
+                guard let control = list.first(where: { $0.id == waiter.controlID }) else {
                     try failure(id: waiter.requestID, code: -32602, message: "Control receipt was forgotten")
                     continue
                 }
                 if !control.complete, !expired {
+                    remaining.append(waiter)
                     continue
                 }
-                waiters.removeAll { $0.requestID == waiter.requestID }
                 try toolResult(
                     id: waiter.requestID, value: control.value(jobID: job.id),
                     isError: control.complete && control.state != "delivered")
-            } else {
-                let output = try readOutput(job.id)
+            } else if waiter.kind == .output {
+                let output =
+                    try outputs[waiter.jobID]
+                    ?? {
+                        let loaded = try readOutput(waiter.jobID)
+                        outputs[waiter.jobID] = loaded
+                        return loaded
+                    }()
                 if !job.complete, !expired, output.stdoutEnd == waiter.stdoutOffset,
                     output.stderrEnd == waiter.stderrOffset
                 {
+                    remaining.append(waiter)
                     continue
                 }
-                waiters.removeAll { $0.requestID == waiter.requestID }
                 var value = try output.value(
                     stdoutOffset: waiter.stdoutOffset, stderrOffset: waiter.stderrOffset, complete: job.complete
                 ).object!
                 value["jobID"] = .string(job.id)
                 try toolResult(id: waiter.requestID, value: .object(value))
+            } else if job.complete || expired {
+                finished.append(waiter)
+            } else {
+                remaining.append(waiter)
             }
         }
-        let finished = waiters.filter {
-            $0.kind != .control && $0.kind != .output
-                && (jobs[$0.jobID]?.complete == true || ($0.deadline.map { $0 <= now } ?? false))
-        }
-        waiters.removeAll { waiter in finished.contains { $0.requestID == waiter.requestID } }
+        waiters = remaining
         for waiter in finished {
             guard let job = jobs[waiter.jobID] else { continue }
             if waiter.kind == .taskCancel, let task = tasks[waiter.jobID] {

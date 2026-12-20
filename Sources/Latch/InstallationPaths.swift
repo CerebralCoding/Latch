@@ -16,7 +16,6 @@ struct InstallationPaths {
     var state: URL { home.appendingPathComponent(".local/state/latch") }
     var logs: URL { state.appendingPathComponent("logs") }
     var updates: URL { state.appendingPathComponent("updates") }
-    var cache: URL { home.appendingPathComponent(".cache/latch") }
     var plist: URL { home.appendingPathComponent("Library/LaunchAgents/\(label).plist") }
 
     static func exists(_ url: URL) -> Bool {

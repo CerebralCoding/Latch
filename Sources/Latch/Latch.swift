@@ -150,8 +150,7 @@ struct Latch {
                     print("held")
                     exit(75)
                 }
-            case .run, .benchmark, .help, .sensors, .service, .view, .mcp, .update, .rollback, .version,
-                .list, .prioritize, .clear, .stop, .about, .tui:
+            default:
                 break
             }
         } catch let error as LatchError {
@@ -164,11 +163,9 @@ struct Latch {
     }
 
     static func printJSON(_ value: some Encodable) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = JSONStore.sortedEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(value)
-        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(try encoder.encode(value))
         FileHandle.standardOutput.write(Data([10]))
     }
 

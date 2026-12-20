@@ -122,23 +122,20 @@ enum ScheduledCommand {
         var mask = sigset_t(0)
         try check(posix_spawnattr_setsigdefault(&attributes, &defaults))
         try check(posix_spawnattr_setsigmask(&attributes, &mask))
-        try check(
+        try PosixSpawn.check(
             posix_spawnattr_setflags(
-                &attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)))
-        let argv = arguments.map { strdup($0) }
-        let environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") }
-        defer { for pointer in argv + environment { free(pointer) } }
-        guard (argv + environment).allSatisfy({ $0 != nil }) else { throw LatchError("out of memory", exitCode: 71) }
-        var pointers = argv + [nil]
-        var variables = environment + [nil]
-        var pid: Int32 = 0
-        let code = posix_spawnp(&pid, pointers[0]!, nil, &attributes, &pointers, &variables)
-        guard code == 0 else {
-            throw LatchError(
-                "cannot execute \(arguments[0]): \(String(cString: strerror(code)))",
-                exitCode: code == ENOENT ? 127 : 126)
+                &attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)),
+            "spawn scheduled command")
+        return try PosixSpawn.withCStringArrays(arguments: arguments) { pointers, variables in
+            var pid: Int32 = 0
+            let code = posix_spawnp(&pid, pointers[0]!, nil, &attributes, &pointers, &variables)
+            guard code == 0 else {
+                throw LatchError(
+                    "cannot execute \(arguments[0]): \(String(cString: strerror(code)))",
+                    exitCode: code == ENOENT ? 127 : 126)
+            }
+            return pid
         }
-        return pid
     }
 
     static func liveGroupMembers(_ group: Int32, excluding leader: Int32) throws -> [Int32] {

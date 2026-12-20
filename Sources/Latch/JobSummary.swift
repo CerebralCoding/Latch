@@ -81,4 +81,33 @@ struct JobSummary: Encodable {
     static func classification(_ requirements: TaskRequirements) -> String {
         requirements.measurement ? "benchmark" : requirements.mode == .batch ? "ordinary" : "exclusive"
     }
+
+    func mcpValue() -> MCPValue {
+        var object: [String: MCPValue] = [
+            "jobID": .string(jobID), "name": .string(name), "state": .string(state),
+            "classification": .string(classification),
+            "createdAt": .string(createdAt.formatted(.iso8601)),
+            "elapsedSeconds": .number(elapsedSeconds), "complete": .bool(complete),
+        ]
+        if let queuePosition { object["queuePosition"] = .number(Double(queuePosition)) }
+        if let pid { object["pid"] = .number(Double(pid)) }
+        if let startedAt { object["startedAt"] = .string(startedAt.formatted(.iso8601)) }
+        if let blockedBy { object["blockedBy"] = .string(blockedBy) }
+        if let blockerDetail { object["blockerDetail"] = .string(blockerDetail) }
+        if let cooldownRemainingSeconds { object["cooldownRemainingSeconds"] = .number(cooldownRemainingSeconds) }
+        if let finishedAt { object["finishedAt"] = .string(finishedAt.formatted(.iso8601)) }
+        if let owner { object["owner"] = .string(owner) }
+        if let sessionID { object["sessionID"] = .string(sessionID) }
+        if let stalled {
+            var stalledObj: [String: MCPValue] = [
+                "kind": .string(stalled.kind), "neededMiB": .number(Double(stalled.neededMiB)),
+                "headroomMiB": .number(Double(stalled.headroomMiB)),
+                "since": .string(stalled.since.formatted(.iso8601)),
+                "elapsedSeconds": .number(stalled.elapsedSeconds),
+            ]
+            if let remaining = stalled.remainingSeconds { stalledObj["remainingSeconds"] = .number(remaining) }
+            object["stalled"] = .object(stalledObj)
+        }
+        return .object(object)
+    }
 }

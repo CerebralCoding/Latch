@@ -134,6 +134,11 @@ final class MCPExecution {
     var liveOutput = MCPLiveOutput()
     let statusURL: URL
     let requestURL: URL
+    private var cachedStatus:
+        (
+            identity: FileIdentity, status: MCPWorkerStatus,
+            plan: MCPValue?, admissionSensors: MCPValue?, admission: MCPValue?
+        )?
     var stdoutOpen = true
     var stderrOpen = true
     var stdoutData = Data()
@@ -205,15 +210,10 @@ final class MCPExecution {
             posix_spawnattr_setflags(
                 &attributes,
                 Int16(groupFlag | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT)))
-        let arguments = [executable.path, "__mcp_worker", requestURL.path].map { strdup($0) }
-        defer { for pointer in arguments { free(pointer) } }
-        guard arguments.allSatisfy({ $0 != nil }) else { throw LatchError("out of memory", exitCode: 71) }
-        var pointers = arguments + [nil]
-        let inheritedEnvironment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") }
-        defer { for pointer in inheritedEnvironment { free(pointer) } }
-        guard inheritedEnvironment.allSatisfy({ $0 != nil }) else { throw LatchError("out of memory", exitCode: 71) }
-        var environment = inheritedEnvironment + [nil]
-        try Self.check(posix_spawn(&pid, executable.path, &actions, &attributes, &pointers, &environment))
+        try PosixSpawn.withCStringArrays(arguments: [executable.path, "__mcp_worker", requestURL.path]) {
+            pointers, environment in
+            try Self.check(posix_spawn(&pid, executable.path, &actions, &attributes, &pointers, &environment))
+        }
         try checkpoints?.spawned(pid)
         try? terminal?.slave.close()
         try? inputPipe?.fileHandleForReading.close()
@@ -328,10 +328,29 @@ final class MCPExecution {
         }
     }
 
-    func result(includeOutput: Bool) throws -> MCPValue {
-        let status = (try? Data(contentsOf: statusURL)).flatMap {
-            try? JSONDecoder().decode(MCPWorkerStatus.self, from: $0)
+    private func currentStatus() throws -> (
+        status: MCPWorkerStatus, plan: MCPValue?, admissionSensors: MCPValue?, admission: MCPValue?
+    )? {
+        guard let identity = try? FileIdentity.read(statusURL.path) else {
+            cachedStatus = nil
+            return nil
         }
+        if let cachedStatus, cachedStatus.identity == identity {
+            return (cachedStatus.status, cachedStatus.plan, cachedStatus.admissionSensors, cachedStatus.admission)
+        }
+        guard let data = try? Data(contentsOf: statusURL),
+            let decoded = try? JSONDecoder().decode(MCPWorkerStatus.self, from: data)
+        else { return nil }
+        let plan = try decoded.plan.map { try MCPValue.encoded($0) }
+        let sensors = try decoded.admissionSensors.map { try MCPValue.encoded($0) }
+        let admission = try decoded.admission.map { try MCPValue.encoded($0) }
+        cachedStatus = (identity, decoded, plan, sensors, admission)
+        return (decoded, plan, sensors, admission)
+    }
+
+    func result(includeOutput: Bool) throws -> MCPValue {
+        let loaded = try currentStatus()
+        let status = loaded?.status
         var value: [String: MCPValue] = [
             "jobID": .string(id), "requestKey": .string(submission.requestKey), "name": .string(submission.name),
             "pid": .number(Double(pid)), "complete": .bool(complete),
@@ -345,12 +364,12 @@ final class MCPExecution {
         if let taskID = status?.taskID {
             value["taskID"] = .string(taskID)
         }
-        if let plan = status?.plan {
-            value["plan"] = try MCPValue.encoded(plan)
+        if let plan = loaded?.plan {
+            value["plan"] = plan
         }
         if let waiting = status?.waitingSeconds { value["waitingSeconds"] = .number(waiting) }
-        if let sensors = status?.admissionSensors { value["admissionSensors"] = try .encoded(sensors) }
-        if let admission = status?.admission { value["admission"] = try .encoded(admission) }
+        if let sensors = loaded?.admissionSensors { value["admissionSensors"] = sensors }
+        if let admission = loaded?.admission { value["admission"] = admission }
         if let started = status?.admittedAt, let exitedAt {
             value["executionSeconds"] = .number(max(0, exitedAt - started))
         }
