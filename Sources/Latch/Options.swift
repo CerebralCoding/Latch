@@ -2,7 +2,7 @@ import Foundation
 
 struct Options {
     enum Command: String {
-        case run, wait, status, schedule, sensors, service, view, mcp, update, rollback, `guard`, help
+        case run, benchmark, wait, status, sensors, service, view, mcp, update, rollback, help
         case list, prioritize, clear, stop, tui
         case version = "--version"
         case about = "--about"
@@ -12,7 +12,7 @@ struct Options {
 
     var command: Command
     var file: String?
-    var shared = false
+    var exclusive = false
     var timeout: Double?
     var childArguments: [String] = []
     var taskName: String?
@@ -72,6 +72,14 @@ struct Options {
             command = .about
             return
         }
+        if first == "schedule" {
+            throw LatchError(
+                "schedule was replaced by 'latch run' (concurrent default, --exclusive for exclusive) and 'latch benchmark' (thermal + quiet window); see latch --help"
+            )
+        }
+        if first == "guard" {
+            throw LatchError("guard was retired; use 'latch run' or 'latch benchmark' to queue and protect a command")
+        }
         guard let command = Command(rawValue: first) else {
             throw LatchError("unknown command '\(first)'; see latch --help")
         }
@@ -96,13 +104,12 @@ struct Options {
             "--max-cpu-temp", "--max-gpu-temp", "--cooldown", "--interval", "--owner", "--session", "--stall-timeout",
         ]
         var seen: Set<String> = []
-        var benchmark = false
         var operandsOnly = false
         while index < arguments.count {
             let raw = arguments[index]
             index += 1
             if !operandsOnly, raw == "--" {
-                if command == .run || command == .schedule {
+                if command == .run || command == .benchmark {
                     childArguments = Array(arguments[index...])
                     break
                 }
@@ -110,7 +117,7 @@ struct Options {
                 continue
             }
             if operandsOnly || !raw.hasPrefix("-") {
-                if command == .run || command == .schedule {
+                if command == .run || command == .benchmark {
                     throw LatchError("\(command.rawValue) requires -- before the command")
                 }
                 guard command == .prioritize, jobID == nil, let id = UUID(uuidString: raw) else {
@@ -165,19 +172,22 @@ struct Options {
                     throw LatchError("--file requires one nonempty path")
                 }
                 file = path
+            case "--exclusive":
+                guard command == .run, !exclusive else {
+                    throw LatchError("--exclusive may be specified once for run")
+                }
+                exclusive = true
             case "--shared":
-                guard command == .run, !shared else {
-                    throw LatchError("--shared may be specified once for run")
-                }
-                shared = true
+                throw LatchError("--shared is now the default for 'latch run'; omit it")
             case "--benchmark":
-                guard [.run, .schedule, .guard].contains(command) else {
-                    throw LatchError("--benchmark is only valid for run, schedule, or guard")
-                }
-                benchmark = true
+                throw LatchError("use 'latch benchmark' instead of --benchmark")
+            case "--mode":
+                throw LatchError(
+                    "--mode was replaced: 'latch run' is concurrent, 'latch run --exclusive' is exclusive, and 'latch benchmark' adds thermal/quiet-window guards"
+                )
             case "--timeout":
                 let text = try optionValue()
-                guard [.run, .wait, .schedule, .guard, .update, .rollback].contains(command), timeout == nil,
+                guard [.run, .benchmark, .wait, .update, .rollback].contains(command), timeout == nil,
                     let value = Double(text), value.isFinite,
                     value >= 0, value <= Double(Int32.max)
                 else {
@@ -187,9 +197,9 @@ struct Options {
                 timeout = value
             case "--stall-timeout":
                 let text = try optionValue()
-                guard [.run, .schedule, .guard].contains(command), let value = Double(text), value.isFinite, value >= 0
+                guard [.run, .benchmark].contains(command), let value = Double(text), value.isFinite, value >= 0
                 else {
-                    throw LatchError("--stall-timeout requires seconds of 0 or more for run, schedule, or guard")
+                    throw LatchError("--stall-timeout requires seconds of 0 or more for run or benchmark")
                 }
                 requirements.stallTimeout = value
             case "--restart-service":
@@ -198,13 +208,13 @@ struct Options {
                 }
                 restartService = true
             case "--no-wait":
-                guard [.run, .wait, .schedule, .guard].contains(command), timeout == nil else {
+                guard [.run, .benchmark, .wait].contains(command), timeout == nil else {
                     throw LatchError("--no-wait cannot be repeated, combined with --timeout, or used with status")
                 }
                 timeout = 0
-            case "--name", "--mode", "--cpu", "--memory-mib":
-                guard [.schedule, .guard].contains(command) else {
-                    throw LatchError("\(argument) requires a value and is only valid for schedule or guard")
+            case "--name", "--cpu", "--memory-mib":
+                guard [.run, .benchmark].contains(command) else {
+                    throw LatchError("\(argument) requires a value and is only valid for run or benchmark")
                 }
                 let value = try optionValue()
                 switch argument {
@@ -213,11 +223,6 @@ struct Options {
                         throw LatchError("task name must contain 1–128 characters")
                     }
                     taskName = value
-                case "--mode":
-                    guard let mode = TaskRequirements.Mode(rawValue: value) else {
-                        throw LatchError("mode must be isolated or batch")
-                    }
-                    requirements.mode = mode
                 case "--cpu":
                     guard let count = Int(value) else { throw LatchError("--cpu requires an integer core count") }
                     requirements.cpuCores = count
@@ -226,8 +231,8 @@ struct Options {
                     requirements.memoryMiB = count
                 }
             case "--owner", "--session":
-                guard [.run, .schedule, .guard].contains(command) else {
-                    throw LatchError("\(argument) is only valid for run, schedule, or guard")
+                guard [.run, .benchmark].contains(command) else {
+                    throw LatchError("\(argument) is only valid for run or benchmark")
                 }
                 if argument == "--owner" {
                     owner = try Self.label(try optionValue(), for: "owner")
@@ -235,7 +240,9 @@ struct Options {
                     sessionID = try Self.label(try optionValue(), for: "session id")
                 }
             case "--gpu", "--io", "--bandwidth":
-                guard command == .schedule else { throw LatchError("\(argument) is only valid for schedule") }
+                guard [.run, .benchmark].contains(command) else {
+                    throw LatchError("\(argument) is only valid for run or benchmark")
+                }
                 if argument == "--gpu" {
                     requirements.gpu = true
                 }
@@ -246,15 +253,17 @@ struct Options {
                     requirements.bandwidth = true
                 }
             case "--standalone":
-                guard [.schedule, .guard].contains(command) else {
-                    throw LatchError("--standalone is only valid for schedule or guard")
+                guard [.run, .benchmark].contains(command) else {
+                    throw LatchError("--standalone is only valid for run or benchmark")
                 }
                 standalone = true
             case "--max-cpu-temp", "--max-gpu-temp", "--cooldown":
                 let text = try optionValue()
-                guard [.schedule, .guard].contains(command), let value = Double(text), value.isFinite
-                else {
-                    throw LatchError("\(argument) requires a finite number for schedule or guard")
+                guard command == .benchmark, let value = Double(text), value.isFinite else {
+                    throw LatchError(
+                        command == .run
+                            ? "run has no temperature guard (OS thermalState == nominal always applies); use 'latch benchmark' for temperature/cooldown limits"
+                            : "\(argument) requires a finite number for benchmark")
                 }
                 if requirements.temperatureGuard == nil {
                     requirements.temperatureGuard = TemperatureGuard()
@@ -272,7 +281,7 @@ struct Options {
                 throw LatchError("unknown option '\(argument)'; see latch \(command.rawValue) --help")
             }
         }
-        if command == .run || command == .schedule, childArguments.isEmpty || childArguments[0].isEmpty {
+        if command == .run || command == .benchmark, childArguments.isEmpty || childArguments[0].isEmpty {
             throw LatchError("\(command.rawValue) requires -- followed by a command")
         }
         if command == .service, verbose || json, serviceAction != .status {
@@ -283,12 +292,17 @@ struct Options {
             throw LatchError("prioritize requires one queued job ID from latch list")
         }
         if command == .run {
-            guard !(benchmark && shared) else {
-                throw LatchError("--benchmark cannot be combined with --shared")
-            }
-            requirements.mode = shared ? .batch : .isolated
+            requirements.mode = exclusive ? .isolated : .batch
+            requirements.measurement = false
         }
-        if [.run, .schedule, .guard].contains(command) {
+        if command == .benchmark {
+            requirements.mode = .isolated
+            requirements.measurement = true
+            if requirements.temperatureGuard == nil {
+                requirements.temperatureGuard = TemperatureGuard()
+            }
+        }
+        if [.run, .benchmark].contains(command) {
             // An empty variable counts as unset, so `LATCH_OWNER= latch ...` clears an exported value. A label is
             // advisory, so a malformed variable is reported and ignored instead of blocking every submission.
             for (name, value) in [("LATCH_OWNER", owner), ("LATCH_SESSION_ID", sessionID)] where value == nil {
@@ -299,17 +313,6 @@ struct Options {
                 } catch {
                     warnings.append("ignoring \(name): it must contain 1–128 bytes")
                 }
-            }
-            requirements.measurement = benchmark
-            if [.schedule, .guard].contains(command), requirements.mode == .isolated,
-                requirements.temperatureGuard != nil, !benchmark
-            {
-                throw LatchError(
-                    "isolated \(command.rawValue) with explicit temperature or cooldown flags requires --benchmark; pass --mode batch for non-measurement limits"
-                )
-            }
-            if benchmark, requirements.temperatureGuard == nil {
-                requirements.temperatureGuard = TemperatureGuard()
             }
             try requirements.validate()
         }

@@ -266,34 +266,46 @@ Cancellation is asynchronous; completed results remain available. The scheduler 
 
 ### Running commands
 
-`latch run -- COMMAND` also uses the running scheduler and shared FIFO queue. It defaults to exclusive non-measurement admission, 1 CPU core, 512 MiB, and no temperature guard or quiet window (OS `thermalState == "nominal"` still applies); `--shared` allows overlap and `--benchmark` enables exclusive measurement admission with CPU/GPU <=55°C for 5 seconds and a quiet window. Use `schedule` for explicit resource and thermal requirements.
+Three workload classes share one FIFO queue across both CLI and MCP:
+
+| Class | Behavior | CLI | MCP `classification` |
+| --- | --- | --- | --- |
+| `ordinary` | Concurrent within capacity, no temperature guard | `latch run -- CMD` | `"ordinary"` |
+| `exclusive` | Exclusive access, no temperature guard | `latch run --exclusive -- CMD` | `"exclusive"` (default) |
+| `benchmark` | Exclusive, CPU/GPU <=50°C for 10s, adaptive quiet window | `latch benchmark -- CMD` | `"benchmark"` |
+
+All three keep FIFO order, resource reservations, normal memory pressure, and nominal OS thermal state. `schedule` and `guard` are retired in favor of `run` and `benchmark`.
 
 ### Owner and session labels
 
-On a shared queue, `latch list` cannot say whose job is whose unless the submitter says so. `run`, `schedule` and `guard` accept `--owner NAME` and `--session ID`, each 1–128 bytes of UTF-8; MCP `latch_submit` and `latch_execute` take `owner` and `sessionID` with the same limit. Set `LATCH_OWNER` and `LATCH_SESSION_ID` in a shell or agent environment to label every job it queues from the CLI. A flag overrides the variable, an empty variable counts as unset, and a malformed variable is ignored with a warning on stderr.
+On a shared queue, `latch list` cannot say whose job is whose unless the submitter says so. `run` and `benchmark` accept `--owner NAME` and `--session ID`, each 1–128 bytes of UTF-8; MCP `latch_submit` and `latch_execute` take `owner` and `sessionID` with the same limit. Set `LATCH_OWNER` and `LATCH_SESSION_ID` in a shell or agent environment to label every job it queues from the CLI. A flag overrides the variable, an empty variable counts as unset, and a malformed variable is ignored with a warning on stderr.
 
 ```sh
-latch schedule --owner claude-code --session 4f2a --name build --mode batch -- make -j4
+latch run --owner claude-code --session 4f2a --name build -- make -j4
 latch list
 ```
 
 `latch list` adds an `OWNER` column once any listed job has an owner, and a `SESSION` column once any has a session id; long values are clipped with an ellipsis, and a terminal too narrow for the columns gets the stacked layout. Plain `latch view` shows owners beside jobs; the TUI uses an owner column when space permits. `view --verbose` and TUI job details show full owner/session values. `list --json`, `view --json` and the MCP job results also carry `owner` and `sessionID` in full. They are plain labels that anyone submitting can set to any value: they are not authentication, and they do not select jobs for `latch_clear_own` or `latch_stop_own`, which still use the private scope token. They are not part of a job's identity either: an MCP retry with the same `requestKey` returns the existing job, with its original labels, even if the retry carries different ones.
 
-### Measurements and resource requirements
+### Benchmarks and resource requirements
 
-For human-submitted measurements, `schedule` protects the complete command:
+Both `run` and `benchmark` accept explicit resource flags:
 
 ```sh
-# Isolate a benchmark and wait for CPU/GPU temperatures <=50°C for ten seconds.
-latch schedule --benchmark --name benchmark --cpu 8 --memory-mib 8192 --max-cpu-temp 50 --max-gpu-temp 50 --cooldown 10 -- ./benchmark
+# Concurrent build or correctness test (ordinary; no temperature guard).
+latch run --name build --cpu 4 --memory-mib 4096 -- make -j4
+latch run --gpu --memory-mib 8192 -- ./correctness-test
 
-# Allow ordinary work to overlap within declared reservations.
-latch schedule --name build --mode batch --cpu 4 --memory-mib 4096 -- make -j4
+# Exclusive non-benchmark run (fixed port or shared mutable fixtures).
+latch run --exclusive --name integration -- ./integration-test
+
+# Exclusive benchmark: CPU/GPU <=50°C for 10 seconds plus adaptive quiet window.
+latch benchmark --name benchmark --cpu 8 --memory-mib 8192 -- ./benchmark
 ```
 
-Unlike MCP, the human CLI accepts explicit peak resource requirements and guard overrides. Match reservations to your command's actual usage and worker limits. Defaults are isolated mode, one CPU core, 512 MiB, and no temperature guard or quiet window; `--benchmark` enables measurement admission with a quiet window and CPU/GPU <=55°C for five seconds. Passing `--max-cpu-temp`, `--max-gpu-temp`, or `--cooldown` in isolated mode requires `--benchmark`.
+Match reservations to your command's actual usage and worker limits. Defaults are 1 CPU core and 512 MiB; `benchmark` adds CPU/GPU <=50°C for 10 seconds (matching MCP) and accepts `--max-cpu-temp`, `--max-gpu-temp`, and `--cooldown`. `run` has no temperature guard (nominal OS thermal state always applies).
 
-`--timeout` bounds admission only, never runtime. `--no-wait` makes one admission attempt. `--gpu`, `--io` and `--bandwidth` reserve those resources for batch work.
+`--timeout` bounds admission only, never runtime. `--no-wait` makes one admission attempt. `--gpu`, `--io` and `--bandwidth` declare those resources for both `run` and `benchmark`.
 
 #### Requests that cannot be admitted
 
@@ -304,13 +316,13 @@ Latch tells the submitter when waiting cannot help, instead of leaving the job q
 | `capacity` | The request asks for more than the machine could ever grant: more cores than it has, or more memory than its total minus the 10% reserve. Current load is irrelevant. | Refused before queueing. Exit 64, `latch: capacity: ...`. |
 | `unsatisfiable` | The job heads the queue and is short of memory that no Latch job holds: nothing Latch runs, parks or cancels could release it, and sensors are current. | Ends once the shortfall has stood for the stall timeout, and leaves the queue so the next job can be admitted. Exit 73, `latch: unsatisfiable: ...` with the memory needed and available. |
 
-`--stall-timeout SECONDS` sets the grace period for `run`, `schedule` and `guard`. It defaults to 300 seconds, which rides out transient pressure and a process that is still exiting; `0` waits indefinitely, as before. Heat, memory pressure, temperature guards and measurement quiet windows are not stalls: they clear on their own and keep waiting. So does a shortfall while any Latch job runs or holds memory, because that job will finish. A model server or other process outside Latch that holds the memory is the typical cause.
+`--stall-timeout SECONDS` sets the grace period for `run` and `benchmark`. It defaults to 300 seconds, which rides out transient pressure and a process that is still exiting; `0` waits indefinitely, as before. Heat, memory pressure, temperature guards and measurement quiet windows are not stalls: they clear on their own and keep waiting. So does a shortfall while any Latch job runs or holds memory, because that job will finish. A model server or other process outside Latch that holds the memory is the typical cause.
 
 While the shortfall stands, `latch list` and `latch view` show the job as `queued (stalled)` with the shortfall in its admission detail. In `--json` output and the MCP `latch_view` and `latch_jobs` results `state` stays `queued` and a `stalled` object carries `kind`, `neededMiB`, `headroomMiB`, `since`, `elapsedSeconds` and `remainingSeconds` (absent when the timeout is 0). A pending `latch_wait` repeats the wording in its progress message. MCP agents cannot declare memory, so only the `unsatisfiable` case reaches them, with the default timeout. Checkpoint jobs are not ended this way.
 
 ### Admission and lock status
 
-`run` requires the running scheduler and uses FIFO admission (with temperature guards and quiet windows only when `--benchmark` is set). `wait` and `guard` wait and immediately release, protecting no subsequent work. Use `schedule` for explicit resource requirements or `run --benchmark` for measurements. `status` reports only whether the process lock is free (exit 0) or held (exit 75), not whether a task is eligible for admission.
+`run` and `benchmark` require the running scheduler (unless `--standalone`) and use FIFO admission. `wait` waits for exclusive holders to leave and immediately releases, protecting no subsequent work. `status` reports only whether the process lock is free (exit 0) or held (exit 75), not whether a task is eligible for admission.
 
 ### Diagnostics and help
 
@@ -318,7 +330,7 @@ While the shortfall stands, `latch list` and `latch view` show the job as `queue
 
 ### Command and service options
 
-Standalone `--` ends Latch's option parsing. `run` and `schedule` require it before the executable and forward everything after it unchanged, including the child command's options: `latch run -- make --jobs=4`. For other commands, arguments after `--` are operands, never options.
+Standalone `--` ends Latch's option parsing. `run` and `benchmark` require it before the executable and forward everything after it unchanged, including the child command's options: `latch run -- make --jobs=4`. For other commands, arguments after `--` are operands, never options.
 
 Service actions precede their options: `latch service status --verbose`. Service `start`, `stop`, and `uninstall` use the installed configuration and do not accept `--file`. `latch stop` cancels workloads; `latch service stop` unloads the scheduler and retains accepted work.
 
@@ -350,13 +362,13 @@ latch service uninstall
 
 ### Queue order and concurrency
 
-Admission is FIFO unless a human explicitly reprioritizes a ticket. Consecutive ordinary jobs can overlap, with concurrency determined by machine capacity, memory pressure, and nominal thermal state rather than a fixed job-count cap. An older sensitive or measurement job blocks newer ordinary starts while running work drains. Admitted jobs are never preempted or given a runtime limit. Latch preserves arguments and environment; it does not recognize tools or inject worker limits. Reservations are advisory, not OS-enforced limits.
+Admission is FIFO unless a human explicitly reprioritizes a ticket. Consecutive ordinary jobs can overlap, with concurrency determined by machine capacity, memory pressure, and nominal thermal state rather than a fixed job-count cap. An older exclusive or benchmark job blocks newer ordinary starts while running work drains. Admitted jobs are never preempted or given a runtime limit. Latch preserves arguments and environment; it does not recognize tools or inject worker limits. Reservations are advisory, not OS-enforced limits.
 
 ### Thermal and idle conditions
 
-Ordinary and sensitive MCP jobs require nominal thermal state and normal memory pressure. They do not require explicit temperature guards, measurement cooldowns, or quiet windows.
+Ordinary and exclusive jobs require nominal thermal state and normal memory pressure. They do not require explicit temperature guards, cooldowns, or quiet windows.
 
-Measurements require CPU/GPU <=50°C for ten seconds and a quiet window based on an adaptive idle baseline with bounded noise allowances. Waiting never relaxes those ceilings. Missing, inaccessible or stale required sensors block admission.
+Benchmarks require CPU/GPU <=50°C for ten seconds (unified across CLI and MCP) and a quiet window based on an adaptive idle baseline with bounded noise allowances. Waiting never relaxes those ceilings. Missing, inaccessible or stale required sensors block admission.
 
 The service can credit recent idle thermal history toward that cooldown when both temperatures remained at least 10°C below the requested limits. History is kept in memory for at most one minute, tolerates at most 17 seconds between idle observations, and is discarded after intervening jobs, heavy CPU/GPU activity, sensor failure, service restart or a sampling gap. It is consumed when work arrives. Fresh sensors and the full quiet window are still required. Active admission sampling targets one second between collection starts, including collection overhead in that interval.
 

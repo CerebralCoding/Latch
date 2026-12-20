@@ -45,22 +45,19 @@ private func cell(_ row: String, under header: String, in headerRow: String) -> 
 
 // MARK: command line
 
-@Test func `schedule run and guard record an owner and session id and keep the child command literal`() throws {
+@Test func `run and benchmark record an owner and session id and keep the child command literal`() throws {
     let child = ["tool", "--owner", "child", "--session", "child"]
-    for command in ["schedule", "run"] {
+    for command in ["run", "benchmark"] {
         let options = try Options(
             arguments: [command, "--owner", "claude-code", "--session", "s-1", "--"] + child, environment: [:])
         #expect(options.owner == "claude-code")
         #expect(options.sessionID == "s-1")
         #expect(options.childArguments == child)
     }
-    let inline = try Options(arguments: ["schedule", "--owner=a=b", "--session=c", "--", "tool"], environment: [:])
+    let inline = try Options(arguments: ["run", "--owner=a=b", "--session=c", "--", "tool"], environment: [:])
     #expect(inline.owner == "a=b")
     #expect(inline.sessionID == "c")
-    let guarded = try Options(arguments: ["guard", "--owner", "agent", "--session", "s"], environment: [:])
-    #expect(guarded.owner == "agent")
-    #expect(guarded.sessionID == "s")
-    let plain = try Options(arguments: ["schedule", "--", "tool"], environment: [:])
+    let plain = try Options(arguments: ["run", "--", "tool"], environment: [:])
     #expect(plain.owner == nil)
     #expect(plain.sessionID == nil)
 }
@@ -71,10 +68,10 @@ private func cell(_ row: String, under header: String, in headerRow: String) -> 
     let edge = String(repeating: "x", count: 128)
     for bad in ["", String(repeating: "x", count: 129), cjk] {
         #expect(throws: LatchError.self) {
-            try Options(arguments: ["schedule", "--owner=\(bad)", "--", "t"], environment: [:])
+            try Options(arguments: ["run", "--owner=\(bad)", "--", "t"], environment: [:])
         }
         #expect(throws: LatchError.self) {
-            try Options(arguments: ["schedule", "--session=\(bad)", "--", "t"], environment: [:])
+            try Options(arguments: ["run", "--session=\(bad)", "--", "t"], environment: [:])
         }
         #expect(throws: MCPFailure.self) {
             try MCPSubmission(ownerSubmission(fixture, key: "k", extra: ["owner": .string(bad)]))
@@ -83,22 +80,22 @@ private func cell(_ row: String, under header: String, in headerRow: String) -> 
             try MCPSubmission(ownerSubmission(fixture, key: "k", extra: ["sessionID": .string(bad)]))
         }
     }
-    #expect(try Options(arguments: ["schedule", "--owner", edge, "--", "t"], environment: [:]).owner == edge)
+    #expect(try Options(arguments: ["run", "--owner", edge, "--", "t"], environment: [:]).owner == edge)
     #expect(try MCPSubmission(ownerSubmission(fixture, key: "k", extra: ["owner": .string(edge)])).owner == edge)
     let shortCJK = String(repeating: "漢", count: 42)  // 126 bytes
-    #expect(try Options(arguments: ["schedule", "--owner", shortCJK, "--", "t"], environment: [:]).owner == shortCJK)
+    #expect(try Options(arguments: ["run", "--owner", shortCJK, "--", "t"], environment: [:]).owner == shortCJK)
     #expect(
         try MCPSubmission(ownerSubmission(fixture, key: "k", extra: ["owner": .string(shortCJK)])).owner == shortCJK)
 }
 
 @Test func `owner and session flags obey the option checks`() throws {
     #expect(throws: LatchError.self) {
-        try Options(arguments: ["schedule", "--owner", "a", "--owner", "b", "--", "t"], environment: [:])
+        try Options(arguments: ["run", "--owner", "a", "--owner", "b", "--", "t"], environment: [:])
     }
     #expect(throws: LatchError.self) {
-        try Options(arguments: ["schedule", "--session", "a", "--session", "b", "--", "t"], environment: [:])
+        try Options(arguments: ["run", "--session", "a", "--session", "b", "--", "t"], environment: [:])
     }
-    #expect(throws: LatchError.self) { try Options(arguments: ["schedule", "--owner", "--", "t"], environment: [:]) }
+    #expect(throws: LatchError.self) { try Options(arguments: ["run", "--owner", "--", "t"], environment: [:]) }
     for command in ["list", "view", "status", "sensors"] {
         #expect(throws: LatchError.self) { try Options(arguments: [command, "--owner", "a"], environment: [:]) }
         #expect(throws: LatchError.self) { try Options(arguments: [command, "--session", "a"], environment: [:]) }
@@ -107,7 +104,7 @@ private func cell(_ row: String, under header: String, in headerRow: String) -> 
 
 @Test func `LATCH_OWNER and LATCH_SESSION_ID fill in what the flags leave out and a bad value only warns`() throws {
     let environment = ["LATCH_OWNER": "agent-a", "LATCH_SESSION_ID": "sess-9"]
-    let filled = try Options(arguments: ["schedule", "--", "tool"], environment: environment)
+    let filled = try Options(arguments: ["run", "--", "tool"], environment: environment)
     #expect(filled.owner == "agent-a")
     #expect(filled.sessionID == "sess-9")
     #expect(filled.warnings.isEmpty)
@@ -118,13 +115,13 @@ private func cell(_ row: String, under header: String, in headerRow: String) -> 
     #expect(try Options(arguments: ["list"], environment: environment).owner == nil)
     #expect(try Options(arguments: ["view", "--json"], environment: environment).sessionID == nil)
     let unset = try Options(
-        arguments: ["schedule", "--", "tool"], environment: ["LATCH_OWNER": "", "LATCH_SESSION_ID": ""])
+        arguments: ["run", "--", "tool"], environment: ["LATCH_OWNER": "", "LATCH_SESSION_ID": ""])
     #expect(unset.owner == nil)
     #expect(unset.sessionID == nil)
     #expect(unset.warnings.isEmpty)
     // A malformed variable must not block scheduling: it is dropped with a notice naming it.
     let bad = try Options(
-        arguments: ["schedule", "--", "tool"],
+        arguments: ["run", "--", "tool"],
         environment: ["LATCH_OWNER": String(repeating: "o", count: 129), "LATCH_SESSION_ID": "ok"])
     #expect(bad.owner == nil)
     #expect(bad.sessionID == "ok")
@@ -132,7 +129,7 @@ private func cell(_ row: String, under header: String, in headerRow: String) -> 
     #expect(bad.warnings.first?.contains("LATCH_OWNER") == true)
     // A flag that is itself malformed is still an error: it was typed on purpose.
     #expect(throws: LatchError.self) {
-        try Options(arguments: ["schedule", "--owner=", "--", "tool"], environment: environment)
+        try Options(arguments: ["run", "--owner=", "--", "tool"], environment: environment)
     }
 }
 
@@ -243,9 +240,9 @@ private func cell(_ row: String, under header: String, in headerRow: String) -> 
     let queued = ownerTask(name: "queued-build", owner: "agent-b", sessionID: "queued-session")
     let view = ownerView(SchedulerState(tasks: [running, queued]))
     let text = HumanOutput.view(view, verbose: false, width: 160)
-    #expect(text.contains("Next       queued-build (sensitive) · owner agent-b"))
-    #expect(text.contains("running · running-build (sensitive) · owner agent-a"))
-    #expect(text.contains("queued · queued-build (sensitive) · owner agent-b"))
+    #expect(text.contains("Next       queued-build (exclusive) · owner agent-b"))
+    #expect(text.contains("running · running-build (exclusive) · owner agent-a"))
+    #expect(text.contains("queued · queued-build (exclusive) · owner agent-b"))
     #expect(!text.contains("running-session") && !text.contains("queued-session"))
     let bare = HumanOutput.view(ownerView(SchedulerState(tasks: [ownerTask()])), verbose: false)
     #expect(!bare.contains("owner"))

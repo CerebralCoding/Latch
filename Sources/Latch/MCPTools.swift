@@ -2,7 +2,7 @@ import Foundation
 
 enum MCPTools {
     static let classificationGuidance = """
-        Would concurrent unrelated work invalidate the result, or merely make it finish later? Explicitly choose ordinary with measurement=false when it would merely finish later: independent builds, CPU/GPU correctness tests, numerical parity, and model-quality evaluations can overlap. Using Metal, running inference, long duration, or serializing tests inside one process does not require machine-wide exclusivity. Choose sensitive only for a concrete conflict requiring exclusive execution, such as shared mutable fixtures or a fixed port; serialize your own conflicting operations without reserving the whole Mac when possible. Performance results invalidated by overlap require measurement=true. Latch owns capacity and thermal decisions; do not request sensitive just because work is expensive. Omitted classification defaults conservatively to sensitive. Measurements and checkpoints always force exclusive admission with cooling and a quiet window; non-measurement work has no temperature guard or quiet window.
+        Would concurrent unrelated work invalidate the result, or merely make it finish later? Choose ordinary when it would merely finish later: independent builds, CPU/GPU correctness tests, numerical parity, accuracy evaluations, loss metrics, and model-quality checks can overlap. Using Metal, running inference, long duration, or serializing tests inside one process does not require machine-wide exclusivity. Choose exclusive only for a concrete conflict requiring exclusive execution without thermal gating, such as shared mutable fixtures or a fixed port. Choose benchmark only for machine-performance results invalidated by overlap or temperature: latency, throughput, resource consumption, or profiling. Correctness tests, accuracy scores, loss metrics, and model-quality evaluations are ordinary even when called benchmarks or evaluations. Omitted classification defaults conservatively to exclusive. Checkpoints always force benchmark admission (exclusive, CPU/GPU <=50°C for 10s, and a quiet window); ordinary and exclusive work have no temperature guard or quiet window (OS thermalState == nominal still applies).
         """
 
     static let pendingGuidance = """
@@ -21,10 +21,10 @@ enum MCPTools {
         \(workloadGuidance)
         Latch owns resource reservations, isolation, temperature guards, and scheduling. Reservations are advisory, not OS-enforced limits.
         Agents must not calculate budgets, add worker flags just for Latch, or inspect the queue to plan admission.
-        Set measurement=true only when evaluating machine performance: latency, throughput, resource consumption, or profiling. Correctness tests, accuracy scores, loss metrics, and model-quality comparisons use measurement=false, even when called benchmarks or evaluations. Recording incidental elapsed time does not make a correctness check a performance measurement.
+        Choose classification=benchmark only when evaluating machine performance: latency, throughput, resource consumption, or profiling. Correctness tests, accuracy scores, loss metrics, and model-quality comparisons use ordinary, even when called benchmarks or evaluations. Recording incidental elapsed time does not make a correctness check a benchmark.
         \(classificationGuidance)
         Latch scales ordinary concurrency with the machine's core count, available memory, memory pressure, and nominal thermal state after each start; there is no fixed parallel-job cap. Latch chooses budgets, preserves command arguments, and never recognizes tools or injects worker limits.
-        Admission is FIFO: an older sensitive or measurement ticket blocks newer ordinary work while existing jobs drain. A human operator may explicitly reorder or clear queued work through CLI controls; agents must not use those overrides.
+        Admission is FIFO: an older exclusive or benchmark ticket blocks newer ordinary work while existing jobs drain. A human operator may explicitly reorder or clear queued work through CLI controls; agents must not use those overrides.
         Set checkpoints=true only for an executable implementing Latch's checkpoint protocol; Swift executables can use LatchSession. The executable, not the agent, exchanges iteration permits. Latch owns cooling and FIFO reentry; parked processes retain memory. No runtime limit or automatic replay.
         Keep the full workload in the submitted command. latch_view is optional diagnostics, not a required planning step.
         For hosts with short request timeouts, use latch_submit then latch_wait on the returned jobID; repeat only when pending. A pending response ends a wait request, not the job, and is not a failure or an invitation to replan. Use host-native waiting on an existing MCP task when available. Do not poll diagnostics or alter work to shorten a normal wait. Continue useful independent work when available. Report meaningful developments, actionable failures, or requested status; do not repeatedly narrate unchanged waits. Pending progressMessage explains the current admission blocker, including earlier work holding FIFO order. Queue age is total time in the current queue entry, not time attributed to that blocker. Changing sensor values or elapsed time alone does not trigger progress notifications.
@@ -43,7 +43,7 @@ enum MCPTools {
         """
 
     static let submissionKeys: Set<String> = [
-        "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "input",
+        "requestKey", "name", "executable", "arguments", "workingDirectory", "input",
         "columns", "rows",
         "checkpoints", "classification", "owner", "sessionID",
     ]
@@ -90,19 +90,14 @@ enum MCPTools {
                 "workingDirectory": [
                     "type": "string", "minLength": 1, "description": "Absolute existing directory for the workload.",
                 ],
-                "measurement": [
-                    "type": "boolean", "default": false,
-                    "description":
-                        "True only for machine-performance measurements: latency, throughput, resource consumption, or profiling. Correctness, accuracy, loss, and model-quality evaluations use false, even if called benchmarks. Incidental timing is not a performance measurement. True forces sensitive exclusive execution, cooling, and a quiet window regardless of classification.",
-                ],
                 "classification": [
-                    "type": "string", "enum": ["ordinary", "sensitive"], "default": "sensitive",
+                    "type": "string", "enum": ["ordinary", "exclusive", "benchmark"], "default": "exclusive",
                     "description": .string(classificationGuidance),
                 ],
                 "checkpoints": [
                     "type": "boolean", "default": false,
                     "description":
-                        "Only for executables implementing Latch's checkpoint protocol, such as Swift executables using LatchSession. Keeps the process alive and gates each iteration; implies measurement=true.",
+                        "Only for executables implementing Latch's checkpoint protocol, such as Swift executables using LatchSession. Keeps the process alive and gates each iteration; forces classification=benchmark.",
                 ],
                 "input": [
                     "type": "string", "enum": ["closed", "pipe", "terminal"], "default": "closed",
@@ -212,14 +207,13 @@ enum MCPTools {
 }
 
 struct MCPSubmission: Codable, Equatable {
-    enum Classification: String, Codable { case ordinary, sensitive }
+    enum Classification: String, Codable { case ordinary, exclusive, benchmark }
 
     var requestKey: String
     var name: String
     var executable: String
     var arguments: [String]
     var workingDirectory: String
-    var measurement: Bool
     var input: String
     var columns: Int
     var rows: Int
@@ -254,13 +248,11 @@ struct MCPSubmission: Codable, Equatable {
         guard arguments.reduce(0, { $0 + $1.utf8.count }) <= 65536 else {
             throw MCPFailure.invalid("arguments exceed 64 KiB")
         }
-        let measurementFlag = try input.flag("measurement")
         checkpoints = try input.flag("checkpoints")
-        measurement = measurementFlag || checkpoints
-        guard let declared = Classification(rawValue: try input.text("classification", default: "sensitive")) else {
-            throw MCPFailure.invalid("classification must be ordinary or sensitive")
+        guard let declared = Classification(rawValue: try input.text("classification", default: "exclusive")) else {
+            throw MCPFailure.invalid("classification must be ordinary, exclusive, or benchmark")
         }
-        classification = measurement ? .sensitive : declared
+        classification = checkpoints ? .benchmark : declared
         self.input = try input.text("input", default: "closed")
         guard ["closed", "pipe", "terminal"].contains(self.input) else {
             throw MCPFailure.invalid("input must be closed, pipe, or terminal")

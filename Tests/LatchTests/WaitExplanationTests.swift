@@ -11,9 +11,9 @@ private func waitSensors(_ uptime: Double = 1000) -> SensorSnapshot {
         cpuTemperature: 40, gpuTemperature: 38)
 }
 
-private func waitTask(_ name: String, measurement: Bool = true) -> ScheduledTask {
+private func waitTask(_ name: String, classification: MCPSubmission.Classification = .benchmark) -> ScheduledTask {
     let plan = TaskPlanner.plan(
-        arguments: [], measurement: measurement, classification: .ordinary, cpuCount: 18, memoryMiB: 32000)
+        arguments: [], classification: classification, cpuCount: 18, memoryMiB: 32000)
     return ScheduledTask(
         id: UUID().uuidString, name: name, pid: 0, arguments: [], requirements: plan.requirements,
         queuedUptime: 400, coolSince: 980, plan: plan)
@@ -25,27 +25,25 @@ private func waitView(_ state: SchedulerState, now: Double = 1000, running: Bool
         processLatch: "free", now: now)
 }
 
-@Test func `correctness can overlap while performance measurements always require quiet exclusive admission`() {
-    for classification in [MCPSubmission.Classification.ordinary, .sensitive] {
-        for measurement in [false, true] {
-            let plan = TaskPlanner.plan(
-                arguments: [], measurement: measurement, classification: classification,
-                cpuCount: 18, memoryMiB: 32000)
-            let task = ScheduledTask(
-                id: UUID().uuidString, name: "evaluation", pid: 0, arguments: [],
-                requirements: plan.requirements, coolSince: 980, plan: plan)
-            let state = SchedulerState(tasks: [task], sensors: waitSensors(), quietSince: 990)
-            #expect(plan.requirements.mode == (measurement || classification == .sensitive ? .isolated : .batch))
-            let reason = SchedulingPolicy.reason(for: task, in: state, now: 1000)
-            #expect(reason == (measurement ? "waiting for a quiet window: background CPU load" : nil))
-        }
+@Test func `correctness can overlap while benchmarks always require quiet exclusive admission`() {
+    for classification in [MCPSubmission.Classification.ordinary, .exclusive, .benchmark] {
+        let plan = TaskPlanner.plan(
+            arguments: [], classification: classification,
+            cpuCount: 18, memoryMiB: 32000)
+        let task = ScheduledTask(
+            id: UUID().uuidString, name: "evaluation", pid: 0, arguments: [],
+            requirements: plan.requirements, coolSince: 980, plan: plan)
+        let state = SchedulerState(tasks: [task], sensors: waitSensors(), quietSince: 990)
+        #expect(plan.requirements.mode == (classification == .ordinary ? .batch : .isolated))
+        let reason = SchedulingPolicy.reason(for: task, in: state, now: 1000)
+        #expect(reason == (classification == .benchmark ? "waiting for a quiet window: background CPU load" : nil))
     }
 }
 
 @Test func `quiet wait explains the CPU margin and the earlier ticket without attributing all queue time to it`() throws
 {
     let first = waitTask("latency run")
-    let second = waitTask("correctness check", measurement: false)
+    let second = waitTask("correctness check", classification: .ordinary)
     var baseline = IdleBaseline()
     baseline.cpuActive = 0.01
     let state = SchedulerState(tasks: [first, second], sensors: waitSensors(), idleBaseline: baseline)
@@ -58,7 +56,7 @@ private func waitView(_ state: SchedulerState, now: Double = 1000, running: Bool
     #expect(detail.contains("not the cause of the entire wait"))
     #expect(detail.contains("no process attribution"))
     let follower = try #require(view.tasks.last?.blockerDetail)
-    #expect(follower.contains("FIFO: earlier measurement job latency run (\(first.id))"))
+    #expect(follower.contains("FIFO: earlier benchmark job latency run (\(first.id))"))
     #expect(follower.contains("CPU activity 6.40%"))
     #expect(view.tasks.last?.blockedBy == "waiting for earlier queued tasks")
     #expect(SchedulingPolicy.reason(for: second, in: state, now: 1000) == "waiting for earlier queued tasks")
@@ -67,7 +65,7 @@ private func waitView(_ state: SchedulerState, now: Double = 1000, running: Bool
 @Test func `wait explanations name running work without requiring sensor readings`() throws {
     var first = waitTask("long finite job")
     first.state = .running
-    let second = waitTask("correctness check", measurement: false)
+    let second = waitTask("correctness check", classification: .ordinary)
     let view = waitView(SchedulerState(tasks: [first, second]))
     let detail = try #require(view.tasks.last?.blockerDetail)
     #expect(detail.contains("long finite job (\(first.id))"))
@@ -97,7 +95,7 @@ private func waitView(_ state: SchedulerState, now: Double = 1000, running: Bool
     let scheduler = try Scheduler(path: fixture.lockPath)
     let store = try DurableJobs(scheduler: scheduler)
     let submission = try MCPSubmission([
-        "requestKey": "wait-explanation", "name": "measurement", "measurement": true,
+        "requestKey": "wait-explanation", "name": "measurement", "classification": "benchmark",
         "executable": "/usr/bin/true", "workingDirectory": .string(fixture.directory.path),
     ])
     let record = DurableJobRecord(id: UUID().uuidString, submission: submission)
@@ -159,7 +157,7 @@ private func waitView(_ state: SchedulerState, now: Double = 1000, running: Bool
 
 @Test func `ANE wait evidence shares effective limits with diagnostics and FIFO followers`() throws {
     let first = waitTask("ANE measurement")
-    let second = waitTask("correctness", measurement: false)
+    let second = waitTask("correctness", classification: .ordinary)
     var sensors = waitSensors()
     sensors.cpuActive = 0.01
     sensors.aneWatts = 0.075

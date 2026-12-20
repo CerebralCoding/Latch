@@ -13,7 +13,7 @@ private func ordinarySensors(cores: Int = 8, memory: Int = 32000, uptime: Double
 
 private func ordinaryTask(cores: Int = 8, memory: Int = 32000) -> ScheduledTask {
     let plan = TaskPlanner.plan(
-        arguments: ["unchanged"], measurement: false, classification: .ordinary,
+        arguments: ["unchanged"], classification: .ordinary,
         cpuCount: cores, memoryMiB: memory)
     return ScheduledTask(
         id: UUID().uuidString, name: "ordinary", pid: 0, arguments: plan.arguments,
@@ -83,7 +83,7 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == nil)
     var bench = ScheduledTask(
         id: UUID().uuidString, name: "bench", pid: 0, arguments: ["bench"],
-        requirements: TaskPlanner.plan(arguments: ["bench"], measurement: true, cpuCount: 8, memoryMiB: 32000)
+        requirements: TaskPlanner.plan(arguments: ["bench"], classification: .benchmark, cpuCount: 8, memoryMiB: 32000)
             .requirements)
     var quietSensors = ordinarySensors()
     quietSensors.cpuActive = 0
@@ -102,7 +102,7 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == "background CPU load")
 }
 
-@Test func `classification is declarative and cannot downgrade measurements or checkpoints`() throws {
+@Test func `classification is declarative and cannot downgrade checkpoints`() throws {
     let fixture = try Fixture()
     var arguments: MCPValue = [
         "requestKey": .string(UUID().uuidString), "name": "classification", "executable": "/usr/bin/true",
@@ -110,16 +110,23 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     ]
     #expect(try MCPSubmission(arguments).classification == .ordinary)
     var values = try #require(arguments.object)
-    values["measurement"] = true
-    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
-    values.removeValue(forKey: "measurement")
+    values["classification"] = "exclusive"
+    #expect(try MCPSubmission(.object(values)).classification == .exclusive)
+    values["classification"] = "benchmark"
+    #expect(try MCPSubmission(.object(values)).classification == .benchmark)
+    values["classification"] = "ordinary"
     values["checkpoints"] = true
-    #expect(try MCPSubmission(.object(values)).measurement)
-    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
+    #expect(try MCPSubmission(.object(values)).classification == .benchmark)
+    values["checkpoints"] = false
+    values["classification"] = "sensitive"
+    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
     values["classification"] = "swiftpm"
     #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
+    values["measurement"] = true
     values["classification"] = nil
+    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
+    values["measurement"] = nil
     values["checkpoints"] = nil
     arguments = .object(values)
-    #expect(try MCPSubmission(arguments).classification == .sensitive)
+    #expect(try MCPSubmission(arguments).classification == .exclusive)
 }

@@ -5,16 +5,18 @@ import Testing
 @testable import Latch
 
 @Test func `parses command without changing arguments`() throws {
-    let options = try Options(arguments: ["run", "--shared", "--timeout", "0.25", "--", "printf", "a b", "", "--help"])
-    #expect(options.shared)
+    let options = try Options(arguments: ["run", "--timeout", "0.25", "--", "printf", "a b", "", "--help"])
+    #expect(!options.exclusive)
+    #expect(options.requirements.mode == .batch)
     #expect(options.timeout == 0.25)
     #expect(options.childArguments == ["printf", "a b", "", "--help"])
     #expect(try Options(arguments: ["run", "--help"]).command == .help)
 }
 
 @Test(arguments: [
-    ["unknown"], ["run"], ["run", "--"], ["run", "--", ""],
-    ["run", "echo"], ["wait", "--shared"], ["status", "--timeout", "1"],
+    ["unknown"], ["schedule", "--", "echo"], ["guard"], ["run"], ["run", "--"], ["run", "--", ""],
+    ["run", "echo"], ["run", "--shared", "--", "echo"], ["run", "--benchmark", "--", "echo"],
+    ["wait", "--shared"], ["status", "--timeout", "1"],
     ["wait", "--timeout", "nan"], ["wait", "--timeout", "inf"],
     ["wait", "--timeout", "-1"], ["wait", "--timeout", "1e100"],
     ["wait", "--timeout"], ["wait", "--file", ""], ["wait", "--", "echo"],
@@ -133,10 +135,10 @@ func `rejects invalid arguments`(arguments: [String]) {
     defer { withExtendedLifetime(service) {} }
     let fixture = service.fixture
     try service.publishSensors()
-    let first = try fixture.launch(["run", "--", "/bin/sleep", "30"])
+    let first = try fixture.launch(["run", "--exclusive", "--", "/bin/sleep", "30"])
     try fixture.waitUntilHeld(onWait: service.publishSensors)
     let second = try fixture.launch([
-        "run", "--", "/usr/bin/touch", fixture.directory.appendingPathComponent("ran").path,
+        "run", "--exclusive", "--", "/usr/bin/touch", fixture.directory.appendingPathComponent("ran").path,
     ])
     Thread.sleep(forTimeInterval: 0.1)
     #expect(second.process.isRunning)
@@ -155,13 +157,13 @@ func `rejects invalid arguments`(arguments: [String]) {
     defer { withExtendedLifetime(service) {} }
     let fixture = service.fixture
     try service.publishSensors()
-    let first = try fixture.launch(["run", "--shared", "--", "/bin/sleep", "30"])
+    let first = try fixture.launch(["run", "--", "/bin/sleep", "30"])
     try fixture.waitUntilHeld(onWait: service.publishSensors)
-    let second = try fixture.launch(["run", "--shared", "--no-wait", "--", "/usr/bin/true"])
+    let second = try fixture.launch(["run", "--no-wait", "--", "/usr/bin/true"])
     #expect(try service.finish(second) == 0)
     let checkpoint = try fixture.launch(["wait", "--no-wait"])
     #expect(try fixture.finish(checkpoint) == 0)
-    let exclusive = try fixture.launch(["run", "--no-wait", "--", "/usr/bin/true"])
+    let exclusive = try fixture.launch(["run", "--exclusive", "--no-wait", "--", "/usr/bin/true"])
     #expect(try fixture.finish(exclusive) == 75)
     #expect(first.process.isRunning)
     #expect(kill(first.process.processIdentifier, SIGTERM) == 0)

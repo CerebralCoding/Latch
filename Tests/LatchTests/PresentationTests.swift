@@ -83,7 +83,7 @@ private func presentationView(_ state: SchedulerState, now: Double = 10, running
 
 @Test func `ordinary diagnostic headroom matches admission despite admitted CPU activity`() throws {
     let plan = TaskPlanner.plan(
-        arguments: [], measurement: false, classification: .ordinary, cpuCount: 8, memoryMiB: 32000)
+        arguments: [], classification: .ordinary, cpuCount: 8, memoryMiB: 32000)
     var running = ScheduledTask(
         id: UUID().uuidString, name: "build", pid: 1, arguments: [], requirements: plan.requirements, plan: plan)
     running.state = .running

@@ -546,7 +546,7 @@ func `MCP task result blocks until completion and retains the final result`(mode
         let client = try MCPClient(fixture: fixture)
         var firstArguments = submission(fixture).object!
         firstArguments["name"] = "latency check"
-        firstArguments["measurement"] = true
+        firstArguments["classification"] = "benchmark"
         let first = try jobID(client.tool("latch_submit", arguments: .object(firstArguments)))
         var secondArguments = submission(fixture).object!
         secondArguments["name"] = "correctness check"
@@ -567,7 +567,7 @@ func `MCP task result blocks until completion and retains the final result`(mode
             "result"]?["structuredContent"]
         #expect(pending?["complete"] == false)
         #expect(
-            pending?["progressMessage"]?.string?.contains("FIFO: earlier measurement job latency check (\(first))")
+            pending?["progressMessage"]?.string?.contains("FIFO: earlier benchmark job latency check (\(first))")
                 == true)
         #expect(pending?["progressMessage"]?.string?.contains("CPU activity 20.00%") == true)
         try client.input.fileHandleForWriting.close()
@@ -738,11 +738,10 @@ private func submission(
             fixture.executable.deletingLastPathComponent().appendingPathComponent("LatchTestWorkload").path),
         "arguments": .array(([mode] + arguments).map(MCPValue.string)),
         "workingDirectory": .string(fixture.directory.path),
-        "measurement": false,
     ]
 }
 
-@Test func `MCP sensitive work serializes and measurements retain bounded admission evidence`() throws {
+@Test func `MCP exclusive work serializes and benchmarks retain bounded admission evidence`() throws {
     let fixture = try Fixture()
     let scheduler = try Scheduler(path: fixture.lockPath)
     let service = try mcpService(scheduler)
@@ -753,7 +752,7 @@ private func submission(
         let b = try jobID(
             client.tool("latch_submit", arguments: interactiveSubmission(fixture, mode: "pipe-input", input: "pipe")))
         var measured = try #require(interactiveSubmission(fixture, mode: "pipe-input", input: "pipe").object)
-        measured["measurement"] = true
+        measured["classification"] = "benchmark"
         let m = try jobID(client.tool("latch_submit", arguments: .object(measured)))
         try admission(scheduler, expectedTasks: 3)
         _ = try outputUntil(client, job: a, contains: "ready")
@@ -799,7 +798,7 @@ private func submission(
         var ids: [String] = []
         for _ in 0..<3 { ids.append(try jobID(client.tool("latch_submit", arguments: ordinary()))) }
         var measured = try #require(ordinary().object)
-        measured["measurement"] = true
+        measured["classification"] = "benchmark"
         let barrier = try jobID(client.tool("latch_submit", arguments: .object(measured)))
         let later = try jobID(client.tool("latch_submit", arguments: ordinary()))
         for id in ids {
@@ -1083,7 +1082,7 @@ private func jobID(_ response: MCPValue) throws -> String {
     let properties = try #require(tools[1]["inputSchema"]?["properties"]?.object)
     #expect(
         Set(properties.keys) == [
-            "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "input",
+            "requestKey", "name", "executable", "arguments", "workingDirectory", "input",
             "columns",
             "rows", "checkpoints", "classification", "scopeToken", "owner", "sessionID",
         ])
@@ -1098,7 +1097,7 @@ private func jobID(_ response: MCPValue) throws -> String {
         ["build", "-c", "release"], ["build", "-j", "8"], ["build-exe", "main.zig"],
         ["-c", "kernel.metal", "-o", "kernel.air"], ["test"], ["infer"],
     ] {
-        let plan = TaskPlanner.plan(arguments: arguments, measurement: false, cpuCount: 12, memoryMiB: 32768)
+        let plan = TaskPlanner.plan(arguments: arguments, classification: .exclusive, cpuCount: 12, memoryMiB: 32768)
         #expect(plan.arguments == arguments)
         #expect(plan.requirements.mode == .isolated)
         #expect(plan.requirements.cpuCores == 12)
@@ -1107,12 +1106,12 @@ private func jobID(_ response: MCPValue) throws -> String {
         #expect(plan.requirements.temperatureGuard == nil)
         #expect(plan.admissionTimeout == nil)
     }
-    let measurement = TaskPlanner.plan(arguments: ["build"], measurement: true, cpuCount: 12, memoryMiB: 32768)
+    let measurement = TaskPlanner.plan(arguments: ["build"], classification: .benchmark, cpuCount: 12, memoryMiB: 32768)
     #expect(measurement.requirements.mode == .isolated)
     #expect(measurement.requirements.measurement)
     #expect(measurement.arguments == ["build"])
     #expect(measurement.requirements.temperatureGuard == TemperatureGuard(maxCPU: 50, maxGPU: 50, cooldown: 10))
-    let small = TaskPlanner.plan(arguments: ["build"], measurement: false, cpuCount: 1, memoryMiB: 2048)
+    let small = TaskPlanner.plan(arguments: ["build"], classification: .exclusive, cpuCount: 1, memoryMiB: 2048)
     #expect(small.requirements.cpuCores == 1)
     #expect(small.requirements.memoryMiB == 512)
 }

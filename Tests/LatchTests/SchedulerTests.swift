@@ -18,9 +18,9 @@ private func task(_ mode: TaskRequirements.Mode = .batch, cores: Int = 1, gpu: B
         requirements: TaskRequirements(mode: mode, cpuCores: cores, gpu: gpu, measurement: mode == .isolated))
 }
 
-@Test func `scheduler options preserve command and validate resources`() throws {
+@Test func `run options preserve command and validate resources`() throws {
     let options = try Options(arguments: [
-        "schedule", "--name", "inference", "--mode", "batch", "--gpu", "--bandwidth", "--cpu", "2", "--memory-mib",
+        "run", "--name", "inference", "--gpu", "--bandwidth", "--cpu", "2", "--memory-mib",
         "4096", "--", "model", "--gpu",
     ])
     #expect(options.taskName == "inference")
@@ -30,26 +30,30 @@ private func task(_ mode: TaskRequirements.Mode = .batch, cores: Int = 1, gpu: B
                 mode: .batch, cpuCores: 2, memoryMiB: 4096, gpu: true, bandwidth: true,
                 temperatureGuard: nil))
     #expect(options.childArguments == ["model", "--gpu"])
-    let defaultIsolated = try Options(arguments: ["schedule", "--", "true"])
-    #expect(defaultIsolated.requirements.mode == .isolated)
-    #expect(defaultIsolated.requirements.temperatureGuard == nil)
-    #expect(!defaultIsolated.requirements.measurement)
-    let benchmarked = try Options(arguments: ["schedule", "--benchmark", "--", "true"])
+    let defaultOrdinary = try Options(arguments: ["run", "--", "true"])
+    #expect(defaultOrdinary.requirements.mode == .batch)
+    #expect(defaultOrdinary.requirements.temperatureGuard == nil)
+    #expect(!defaultOrdinary.requirements.measurement)
+    let exclusive = try Options(arguments: ["run", "--exclusive", "--", "true"])
+    #expect(exclusive.requirements.mode == .isolated)
+    #expect(exclusive.requirements.temperatureGuard == nil)
+    #expect(!exclusive.requirements.measurement)
+    let benchmarked = try Options(arguments: ["benchmark", "--", "true"])
     #expect(benchmarked.requirements.mode == .isolated)
     #expect(benchmarked.requirements.measurement)
     #expect(benchmarked.requirements.temperatureGuard == TemperatureGuard())
     #expect(throws: LatchError.self) {
-        try Options(arguments: ["schedule", "--mode", "batch", "--benchmark", "--", "true"])
+        try Options(arguments: ["benchmark", "--exclusive", "--", "true"])
     }
 }
 
 @Test(arguments: [
-    ["schedule", "--cpu", "0", "--", "true"],
-    ["schedule", "--memory-mib", "-1", "--", "true"],
-    ["schedule", "--mode", "anything", "--", "true"],
-    ["schedule", "--gpu", "--gpu", "--", "true"],
-    ["run", "--gpu", "--", "true"], ["list", "--timeout", "1"],
-    ["sensors", "--file", "ignored"], ["schedule", "--name", "", "--", "true"],
+    ["run", "--cpu", "0", "--", "true"],
+    ["run", "--memory-mib", "-1", "--", "true"],
+    ["run", "--mode", "anything", "--", "true"],
+    ["run", "--gpu", "--gpu", "--", "true"],
+    ["schedule", "--", "true"], ["list", "--timeout", "1"],
+    ["sensors", "--file", "ignored"], ["run", "--name", "", "--", "true"],
 ])
 func `rejects invalid scheduler options`(arguments: [String]) {
     #expect(throws: LatchError.self) { try Options(arguments: arguments) }
@@ -446,7 +450,9 @@ func `rejects invalid scheduler options`(arguments: [String]) {
     let holder = try FileLatch(path: fixture.lockPath)
     try holder.acquire(shared: false, timeout: 0)
     try withExtendedLifetime(holder) {
-        let child = try fixture.launch(["schedule", "--standalone", "--name", "parked-agent", "--", "/usr/bin/true"])
+        let child = try fixture.launch([
+            "run", "--exclusive", "--standalone", "--name", "parked-agent", "--", "/usr/bin/true",
+        ])
         let scheduler = try Scheduler(path: fixture.lockPath, collect: { idleSensors() })
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while try scheduler.snapshot().tasks.isEmpty, ContinuousClock.now < deadline {

@@ -2,40 +2,48 @@ import Foundation
 
 enum CLIHelp {
     static let overview = """
-        Latch — local workload scheduler for autonomous agents sharing an Apple Silicon Mac.
+        Latch — FIFO workload scheduler for agents and humans sharing an Apple Silicon Mac.
+
+        Workload classes (all keep FIFO order, resource checks, memory pressure, and OS nominal thermal state)
+          ordinary   latch run [OPTS] -- CMD                 Concurrent within capacity; no temperature guard
+          exclusive  latch run --exclusive [OPTS] -- CMD     Exclusive access; no temperature guard
+          benchmark  latch benchmark [OPTS] -- CMD           Exclusive + CPU/GPU <=50°C for 10s + quiet window
+
+        Quick examples
+          latch run --name build --cpu 8 --memory-mib 16384 -- cargo build --release
+          latch run --gpu --memory-mib 8192 -- swift test
+          latch run --exclusive --name fixed-port -- ./integration-test
+          latch benchmark --cpu 8 --memory-mib 8192 -- ./bench
+          latch list --json
 
         Inspect
+          view                 Service health, running work, queue, and admission blockers
+          list                 Outstanding jobs with copyable IDs (completed history omitted)
           tui                  Live operator dashboard, charts, and queue controls
-          view                 Service, running work, queue, and admission blockers
-          list                 Outstanding jobs with copyable IDs
-          sensors              Collect native sensor readings
+          sensors              Actively sample sensors (use view for cached readings)
           status               Process latch: free (0) or held (75)
 
         Operate
-          prioritize JOB_ID    Prioritize a queued job; never preempts running work
+          prioritize JOB_ID    Move a queued job to the front; never preempts running work
           clear                Cancel never-started jobs; preserve started work
           stop                 Cancel all outstanding jobs, including running work
           service ACTION       install, start, stop, status, uninstall, run
           update | rollback    Drain work and replace the installed binary
+          wait | mcp           Wait without holding subsequent work | MCP stdio transport
 
-        Execute
-          schedule … -- COMMAND    FIFO scheduling with resource and thermal guards
-          run … -- COMMAND         Queue a command; --shared permits overlap
-          wait | guard             Wait without protecting subsequent work
-          mcp                      Agent transport over stdin/stdout
+        Rules
+          - Finite foreground commands only (never dev servers, watchers, or daemons).
+          - Correctness tests, accuracy evaluations, and model-quality checks use 'latch run', not 'latch benchmark'.
+          - Latch options precede --; everything after -- is passed unchanged to COMMAND.
+          - Reserve only memory the job adds (not an already-resident server).
+          - Use 'latch COMMAND --help' for flags, defaults, and examples.
 
-        Usage: latch COMMAND [OPTIONS] [OPERANDS]
-        Options use --long-name; values accept --option VALUE or --option=VALUE.
-        Standalone -- ends Latch options; run/schedule require it before COMMAND.
-        run/schedule forward everything after that boundary unchanged.
-        Diagnostics use short text by default; --verbose expands it, --json emits data.
-        Use latch COMMAND --help or latch help COMMAND for command-specific help.
-        Agents use MCP; operator queue overrides are for humans.
-        latch --version prints the binary version.
-        latch --about prints author, license, contact, and sponsorship information.
-        Exit codes: 64 usage, 69 service unavailable, 71 allocation, 74 I/O,
-                    75 busy/timeout, 126 cannot execute, 127 command not found.
-        run/schedule otherwise return the command's exit status.
+        Diagnostics: short text by default; --verbose expands it, --json emits structured data.
+        Exit codes: 64 usage/capacity, 69 service unavailable, 71 allocation,
+                    73 unsatisfiable (memory held outside Latch past --stall-timeout),
+                    74 I/O, 75 busy/timeout, 126 cannot execute, 127 not found;
+                    run/benchmark otherwise return COMMAND's exit status.
+        Other: latch --version | latch --about
         """
 
     static func text(for command: Options.Command?, service: Options.ServiceAction? = nil) -> String {
@@ -159,29 +167,96 @@ enum CLIHelp {
                 """
         case .run:
             return """
-                Usage: latch run [--file PATH] [--shared] [--benchmark] [--owner NAME] [--session ID]
-                       [--timeout SECONDS | --no-wait] [--stall-timeout SECONDS] -- COMMAND [ARG...]
-                run queues the command through the running scheduler with FIFO admission.
-                --shared permits shared work while excluding exclusive work.
-                --benchmark enables exclusive measurement admission with quiet window and CPU/GPU <=55°C for 5 seconds.
-                --owner and --session label the job (1–128 bytes each) in list, view, and tui;
-                full labels appear in view --verbose, TUI job details, and list/view --json.
-                LATCH_OWNER and LATCH_SESSION_ID supply them when the flags are absent (a malformed variable is
-                ignored with a warning). Labels are not authentication.
-                Defaults: 1 CPU core, 512 MiB, no temperature guard or measurement quiet window.
-                --stall-timeout ends the job as unsatisfiable (exit 73) when memory that no Latch job holds stays
-                short for that long (default 300 seconds, 0 waits indefinitely).
-                Operator clear and stop apply to run jobs, including their workload process groups.
-                Use schedule for explicit resource and temperature requirements.
-                Latch options precede --. All following arguments belong to COMMAND, including its flags.
-                Command arguments, streams, signals, and exit status are preserved. Do not nest latches.
+                Usage: latch run [--name NAME] [--exclusive]
+                       [--cpu CORES] [--memory-mib MIB] [--gpu] [--io] [--bandwidth]
+                       [--owner NAME] [--session ID] [--timeout SECONDS | --no-wait]
+                       [--stall-timeout SECONDS] [--standalone] [--file PATH] -- COMMAND [ARG...]
+
+                Queue and protect a finite foreground command with FIFO admission.
+                Default class is ordinary (concurrent within capacity, no temperature guard or quiet window).
+                Add --exclusive when overlap would corrupt results (shared fixtures, fixed ports, etc.).
+                OS thermalState == nominal and normal memory pressure still apply.
+                Use 'latch benchmark' for latency, throughput, or profiling runs that need cooling and a quiet window.
+                Correctness tests, accuracy evaluations, and model-quality checks use 'latch run', not 'latch benchmark'.
+
+                Defaults: ordinary (concurrent), 1 CPU core, 512 MiB, no temperature guard, stall timeout 300s.
+
+                Options
+                  --name NAME               Job label shown in list/view/tui (1–128 chars; default: COMMAND)
+                  --exclusive               Wait for all other Latch jobs to drain before starting
+                  --cpu CORES               Peak CPU cores to reserve (advisory; match command worker flags)
+                  --memory-mib MIB          Additional MiB the job allocates (do not count resident servers)
+                  --gpu | --io | --bandwidth
+                                            Reserve shared GPU, disk I/O, or memory bandwidth on concurrent runs
+                  --owner NAME              Caller label (1–128 bytes; fallback: LATCH_OWNER)
+                  --session ID              Session label (1–128 bytes; fallback: LATCH_SESSION_ID)
+                  --timeout SECONDS         Max admission wait (never limits runtime); --no-wait fails immediately
+                  --stall-timeout SECONDS   Exit 73 when unmanaged memory stays short (default 300; 0 waits forever)
+                  --standalone              Skip the running scheduler service
+                  --file PATH               Lock file override
+
+                Examples
+                  latch run --name build --cpu 8 --memory-mib 16384 -- swift build
+                  latch run --gpu --memory-mib 8192 -- ./correctness-test
+                  latch run --exclusive --name port-8080 -- ./integration-test
+
+                Notes for agents
+                  - Finite commands only; never submit dev servers, watchers, or daemons.
+                  - Everything after -- goes verbatim to COMMAND (including its flags).
+                  - Do not nest Latch calls inside a running Latch job (it can deadlock behind itself).
+                  - Check progress with 'latch list --json' or 'latch view --json' (cached; never actively samples).
+                  - Exit 64: bad usage or request exceeds machine capacity (cores or memory minus 10% reserve).
+                  - Exit 73: unsatisfiable memory shortfall held outside Latch; do not resubmit unchanged.
+                  - Replaced 'latch schedule' (--mode batch is now default; --mode isolated is --exclusive).
+                \(file)
+                """
+        case .benchmark:
+            return """
+                Usage: latch benchmark [--name NAME]
+                       [--cpu CORES] [--memory-mib MIB] [--gpu] [--io] [--bandwidth]
+                       [--max-cpu-temp C] [--max-gpu-temp C] [--cooldown SECONDS]
+                       [--owner NAME] [--session ID] [--timeout SECONDS | --no-wait]
+                       [--stall-timeout SECONDS] [--standalone] [--file PATH] -- COMMAND [ARG...]
+
+                Queue a finite performance measurement with exclusive admission, temperature guards, and a quiet window.
+                Use ONLY when concurrent work or die temperature would invalidate latency, throughput, or profile numbers.
+                For builds, correctness tests, accuracy evaluations, or model-quality checks, use 'latch run' instead.
+
+                Defaults: exclusive, 1 CPU core, 512 MiB, CPU/GPU <=50°C for 10s, adaptive quiet window, stall timeout 300s.
+
+                Options
+                  --name NAME               Job label shown in list/view/tui (1–128 chars; default: COMMAND)
+                  --cpu CORES               Peak CPU cores to reserve (advisory)
+                  --memory-mib MIB          Additional MiB the job allocates (do not count resident servers)
+                  --gpu | --io | --bandwidth
+                                            Declare GPU, disk I/O, or memory bandwidth usage
+                  --max-cpu-temp C          CPU temperature ceiling (1–125°C; default 50)
+                  --max-gpu-temp C          GPU temperature ceiling (1–125°C; default 50)
+                  --cooldown SECONDS        Continuous seconds below ceilings before start (0–3600; default 10)
+                  --owner NAME              Caller label (1–128 bytes; fallback: LATCH_OWNER)
+                  --session ID              Session label (1–128 bytes; fallback: LATCH_SESSION_ID)
+                  --timeout SECONDS         Max admission wait (never limits runtime); --no-wait fails immediately
+                  --stall-timeout SECONDS   Exit 73 when unmanaged memory stays short (default 300; 0 waits forever)
+                  --standalone              Skip the running scheduler service
+                  --file PATH               Lock file override
+
+                Examples
+                  latch benchmark --name tok-s --cpu 8 --memory-mib 8192 -- ./bench
+                  latch benchmark --max-cpu-temp 55 --max-gpu-temp 55 --cooldown 5 -- ./profile
+
+                Notes for agents
+                  - Finite commands only; thermal and quiet-window waits never trigger --stall-timeout (exit 73).
+                  - Missing or stale temperature sensors block admission.
+                  - Everything after -- goes verbatim to COMMAND.
+                  - Do not nest Latch calls inside a running Latch job.
+                  - Replaced 'latch schedule --benchmark' and 'latch run --benchmark'.
                 \(file)
                 """
         case .wait:
             return """
                 Usage: latch wait [--file PATH] [--timeout SECONDS | --no-wait]
                 Wait for exclusive holders to leave; shared holders do not block this check.
-                Returns immediately when free. Protects no subsequent work; use run or schedule for that.
+                Returns immediately when free. Protects no subsequent work; use run or benchmark for that.
                 \(file)
                 """
         case .status:
@@ -191,40 +266,12 @@ enum CLIHelp {
                 This is process-latch state, not admission eligibility; use view for scheduler status.
                 \(file)
                 """
-        case .schedule, .guard:
-            return """
-                Usage: latch \(command.rawValue) [--file PATH] [--name NAME] [--owner NAME] [--session ID]
-                       [--mode isolated|batch] [--benchmark]
-                       [--cpu CORES] [--memory-mib MIB]\(command == .schedule ? " [--gpu] [--io] [--bandwidth]" : "")
-                       [--max-cpu-temp C] [--max-gpu-temp C] [--cooldown SECONDS]
-                       [--standalone] [--timeout SECONDS | --no-wait] [--stall-timeout SECONDS]\(command == .schedule ? " -- COMMAND [ARG...]" : "")
-                \(command == .schedule ? "Queue and protect the full foreground command. Finite work only." : "Wait, print an admitted JSON snapshot, and release; protects no subsequent work.")
-                Defaults: isolated, 1 CPU core, 512 MiB, no temperature guard unless --benchmark is set.
-                With --benchmark: enables measurement quiet window and CPU/GPU <=55°C for 5 seconds.
-                Explicit temperature/cooldown flags in isolated mode require --benchmark; --mode batch allows them without measurement guarantees.
-                Operators declare peak resources and match command worker limits. Reservations are advisory.
-                Batch work may overlap within capacity. --benchmark also requires a quiet window.
-                FIFO prevents newer jobs overtaking an older blocked ticket. Runtime is never limited.
-                Missing/stale sensors block admission. Temperature limits: 1–125°C; cooldown: 0–3600s.
-                --owner and --session label the job (1–128 bytes each) in list, view, and tui;
-                full labels appear in view --verbose, TUI job details, and list/view --json.
-                LATCH_OWNER and LATCH_SESSION_ID supply them when the flags are absent (a malformed variable is
-                ignored with a warning). Labels are not authentication.
-                Timeout bounds admission only; --no-wait fails immediately. Requires the service unless --standalone.
-                A request above what the machine could ever grant (all cores, memory minus the 10% reserve) is
-                refused before queueing with exit 64. --stall-timeout ends the job as unsatisfiable (exit 73) when
-                memory that no Latch job holds stays short for that long at the head of the queue; default 300
-                seconds, 0 waits indefinitely. Thermal and quiet-window waits never count.
-                \(command == .schedule ? "Latch options precede --; command arguments, streams, signals, and exit status are preserved." : "Use schedule to protect subsequent work.")
-                Do not nest scheduling.
-                \(file)
-                """
         case .mcp:
             return """
                 Usage: latch mcp [--file PATH]
                 Serve agent tools over newline-delimited JSON-RPC on stdin/stdout.
                 Uses the matching installed scheduler; never installs, replaces, or restarts it.
-                Agents declare sensitivity; Latch owns resource planning, FIFO, and thermal guards.
+                Agents declare classification (ordinary | exclusive | benchmark); Latch owns resources and FIFO.
                 Submit finite foreground work only. Never submit services, watch modes, or REPLs.
                 \(file)
                 """

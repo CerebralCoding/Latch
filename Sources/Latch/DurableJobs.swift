@@ -59,9 +59,7 @@ final class DurableJobs {
                 throw LatchError("shared queue has reached its \(Self.globalOutstandingLimit)-job limit", exitCode: 75)
             }
             let record = DurableJobRecord(id: UUID().uuidString, submission: submission, submissionScope: scope)
-            let plan = TaskPlanner.plan(
-                arguments: submission.arguments, measurement: submission.measurement,
-                classification: submission.classification)
+            let plan = TaskPlanner.plan(arguments: submission.arguments, classification: submission.classification)
             records.append(record)
             state.jobs = records
             state.tasks.append(
