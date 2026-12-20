@@ -222,6 +222,55 @@ struct MCPSubmission: Codable, Equatable {
     var owner: String?
     var sessionID: String?
 
+    private enum CodingKeys: String, CodingKey {
+        case requestKey, name, executable, arguments, workingDirectory, input, columns, rows, checkpoints
+        case classification, owner, sessionID, measurement
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestKey = try container.decode(String.self, forKey: .requestKey)
+        name = try container.decode(String.self, forKey: .name)
+        executable = try container.decode(String.self, forKey: .executable)
+        arguments = try container.decode([String].self, forKey: .arguments)
+        workingDirectory = try container.decode(String.self, forKey: .workingDirectory)
+        input = try container.decode(String.self, forKey: .input)
+        columns = try container.decode(Int.self, forKey: .columns)
+        rows = try container.decode(Int.self, forKey: .rows)
+        checkpoints = try container.decode(Bool.self, forKey: .checkpoints)
+        let legacyMeasurement = try container.decodeIfPresent(Bool.self, forKey: .measurement) ?? false
+        let rawClassification = try container.decode(String.self, forKey: .classification)
+        let parsed: Classification
+        if rawClassification == "sensitive" {
+            parsed = .exclusive
+        } else if let valid = Classification(rawValue: rawClassification) {
+            parsed = valid
+        } else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .classification, in: container,
+                debugDescription: "unknown classification '\(rawClassification)'")
+        }
+        classification = (checkpoints || legacyMeasurement) ? .benchmark : parsed
+        owner = try container.decodeIfPresent(String.self, forKey: .owner)
+        sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(requestKey, forKey: .requestKey)
+        try container.encode(name, forKey: .name)
+        try container.encode(executable, forKey: .executable)
+        try container.encode(arguments, forKey: .arguments)
+        try container.encode(workingDirectory, forKey: .workingDirectory)
+        try container.encode(input, forKey: .input)
+        try container.encode(columns, forKey: .columns)
+        try container.encode(rows, forKey: .rows)
+        try container.encode(checkpoints, forKey: .checkpoints)
+        try container.encode(classification, forKey: .classification)
+        try container.encodeIfPresent(owner, forKey: .owner)
+        try container.encodeIfPresent(sessionID, forKey: .sessionID)
+    }
+
     init(_ value: MCPValue?) throws {
         let input = try MCPArguments(value, allowed: MCPTools.submissionKeys)
         requestKey = try input.text("requestKey", maximum: 128)

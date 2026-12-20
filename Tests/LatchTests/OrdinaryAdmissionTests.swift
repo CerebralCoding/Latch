@@ -130,3 +130,37 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     arguments = .object(values)
     #expect(try MCPSubmission(arguments).classification == .exclusive)
 }
+
+@Test func `persisted state JSON migrates legacy measurement and sensitive submissions on decode`() throws {
+    let cases: [(rawClass: String, measurement: Bool, checkpoints: Bool, expected: MCPSubmission.Classification)] = [
+        ("ordinary", false, false, .ordinary),
+        ("sensitive", false, false, .exclusive),
+        ("ordinary", true, false, .benchmark),
+        ("sensitive", true, false, .benchmark),
+        ("ordinary", false, true, .benchmark),
+    ]
+    let decoder = JSONDecoder()
+    let encoder = JSONEncoder()
+    for testCase in cases {
+        let json: MCPValue = [
+            "requestKey": "k", "name": "job", "executable": "/usr/bin/true", "arguments": [],
+            "workingDirectory": "/tmp", "input": "closed", "columns": 80, "rows": 24,
+            "checkpoints": .bool(testCase.checkpoints),
+            "classification": .string(testCase.rawClass),
+            "measurement": .bool(testCase.measurement),
+        ]
+        let decoded = try decoder.decode(MCPSubmission.self, from: encoder.encode(json))
+        #expect(decoded.classification == testCase.expected)
+        let reencoded = try decoder.decode(MCPValue.self, from: encoder.encode(decoded))
+        #expect(reencoded["measurement"] == nil)
+        #expect(reencoded["classification"] == .string(testCase.expected.rawValue))
+    }
+    let bad: MCPValue = [
+        "requestKey": "k", "name": "job", "executable": "/usr/bin/true", "arguments": [],
+        "workingDirectory": "/tmp", "input": "closed", "columns": 80, "rows": 24,
+        "checkpoints": false, "classification": "unknown",
+    ]
+    #expect(throws: DecodingError.self) {
+        try decoder.decode(MCPSubmission.self, from: encoder.encode(bad))
+    }
+}
