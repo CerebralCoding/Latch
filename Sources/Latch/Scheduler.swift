@@ -251,11 +251,16 @@ final class Scheduler {
         }
     }
 
-    func transaction<T>(_ body: (inout SchedulerState) throws -> T) throws -> T {
+    func withStateLock<T>(_ body: (URL) throws -> T) throws -> T {
         let mutex = try FileLatch(path: directory.appendingPathComponent("state.lock").path)
         try mutex.acquire(shared: false, timeout: nil)
         return try withExtendedLifetime(mutex) {
-            let file = directory.appendingPathComponent("state.json")
+            try body(directory.appendingPathComponent("state.json"))
+        }
+    }
+
+    func transaction<T>(_ body: (inout SchedulerState) throws -> T) throws -> T {
+        try withStateLock { file in
             let identity = try FileIdentity.read(file.path)
             var state: SchedulerState
             let unfinishedJobs: Set<String>
@@ -264,38 +269,12 @@ final class Scheduler {
                 unfinishedJobs = cachedState.unfinishedJobs
             } else {
                 state =
-                    try identity.map { _ in try JSONDecoder().decode(SchedulerState.self, from: Data(contentsOf: file))
+                    try identity.map { _ in try SchedulerStateFile.decode(Data(contentsOf: file))
                     } ?? SchedulerState()
                 unfinishedJobs = Set(state.jobs.lazy.filter { !$0.complete }.map(\.id))
             }
-            guard state.version == SchedulerState.schemaVersion else {
-                throw LatchError("unsupported scheduler state version", exitCode: 74)
-            }
             let original = state
-            var live: [ScheduledTask] = []
-            for task in state.tasks {
-                guard UUID(uuidString: task.id) != nil else {
-                    throw LatchError("invalid task ID in scheduler state", exitCode: 74)
-                }
-                if unfinishedJobs.contains(task.id) {
-                    live.append(task)
-                    continue
-                }
-                let probe = try FileLatch(path: leasePath(task.id))
-                do {
-                    try probe.acquire(shared: false, timeout: 0)
-                    try? FileManager.default.removeItem(atPath: leasePath(task.id))
-                } catch let error as LatchError where error.exitCode == 75 { live.append(task) }
-            }
-            if state.tasks.contains(where: { task in
-                task.state == .running && !live.contains(where: { $0.id == task.id })
-            }) {
-                state.quietSince = nil
-                for index in live.indices {
-                    live[index].coolSince = nil
-                }
-            }
-            state.tasks = live
+            try pruneExpiredLeases(in: &state, unfinishedJobs: unfinishedJobs)
             let result = try body(&state)
             if let identity, state == original {
                 cachedState = (identity, state, unfinishedJobs)
@@ -315,6 +294,33 @@ final class Scheduler {
             }
             return result
         }
+    }
+
+    func pruneExpiredLeases(in state: inout SchedulerState, unfinishedJobs: Set<String>) throws {
+        var live: [ScheduledTask] = []
+        for task in state.tasks {
+            guard UUID(uuidString: task.id) != nil else {
+                throw LatchError("invalid task ID in scheduler state", exitCode: 74)
+            }
+            if unfinishedJobs.contains(task.id) {
+                live.append(task)
+                continue
+            }
+            let probe = try FileLatch(path: leasePath(task.id))
+            do {
+                try probe.acquire(shared: false, timeout: 0)
+                try? FileManager.default.removeItem(atPath: leasePath(task.id))
+            } catch let error as LatchError where error.exitCode == 75 { live.append(task) }
+        }
+        if state.tasks.contains(where: { task in
+            task.state == .running && !live.contains(where: { $0.id == task.id })
+        }) {
+            state.quietSince = nil
+            for index in live.indices {
+                live[index].coolSince = nil
+            }
+        }
+        state.tasks = live
     }
 
     private func leasePath(_ id: String) -> String {

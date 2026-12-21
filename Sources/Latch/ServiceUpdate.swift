@@ -3,11 +3,12 @@ import Darwin
 import Foundation
 
 struct BuildIdentity: Codable, Equatable {
-    static let version = "0.23.0"
+    static let version = "0.24.0"
     static let serviceRevision = 1
     var release: String
     var serviceRevision: Int
     var sha256: String
+    var schedulerSchema = SchedulerState.schemaVersion
 
     static func digest(_ file: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: file)
@@ -17,6 +18,17 @@ struct BuildIdentity: Codable, Equatable {
             hash.update(data: data)
         }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+extension BuildIdentity {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        release = try fields.decode(String.self, forKey: .release)
+        serviceRevision = try fields.decode(Int.self, forKey: .serviceRevision)
+        sha256 = try fields.decode(String.self, forKey: .sha256)
+        // Receipts written before 0.24.0 did not record the scheduler schema.
+        schedulerSchema = fields.contains(.schedulerSchema) ? try fields.decode(Int.self, forKey: .schedulerSchema) : 1
     }
 }
 
@@ -66,7 +78,7 @@ enum ServiceUpdate {
             let drain = try UpdateDrain(scheduler: scheduler)
             defer { drain.finish() }
             return try withExtendedLifetime(drain) {
-                try drain.wait(timeout: timeout)
+                let schema = try drain.wait(timeout: timeout)
                 let attributes = try manager.attributesOfItem(atPath: target.path)
                 guard attributes[.type] as? FileAttributeType == .typeRegular,
                     (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == geteuid()
@@ -113,6 +125,7 @@ enum ServiceUpdate {
                     next = BuildIdentity(
                         release: BuildIdentity.version, serviceRevision: BuildIdentity.serviceRevision, sha256: hash)
                 }
+                try SchedulerStateFile.validate(next.schedulerSchema)
                 var originalPlist: Data?
                 var plistChanged = false
                 if let plist {
@@ -121,13 +134,14 @@ enum ServiceUpdate {
                     plistChanged = try plist.differs(from: existing)
                 }
                 let replacesExecutable = rollback || hash != currentHash
+                let changesInstallation = replacesExecutable || (schema != nil && schema != next.schedulerSchema)
                 let wasLoaded = try service.loaded()
                 let runningRevision = try service.revision()
                 let restart =
                     wasLoaded
-                    && (replacesExecutable || restartService || runningRevision != next.serviceRevision
+                    && (changesInstallation || restartService || runningRevision != next.serviceRevision
                         || plistChanged)
-                if !replacesExecutable, !plistChanged {
+                if !changesInstallation, !plistChanged {
                     if restart {
                         try service.stop()
                         try service.start()
@@ -141,9 +155,15 @@ enum ServiceUpdate {
                 }
                 var replaced = false
                 var wrotePlist = false
+                var stateBackup: SchedulerStateFile.Backup?
+                let generation = try UpdateDrain.generation(in: scheduler.directory)
+                var advanced = false
                 do {
                     if restart {
                         try service.stop()
+                    }
+                    if changesInstallation {
+                        stateBackup = try SchedulerStateFile.migrate(scheduler, to: next.schedulerSchema)
                     }
                     if replacesExecutable {
                         try replace(staged, target)
@@ -156,12 +176,16 @@ enum ServiceUpdate {
                     if restart {
                         try service.start()
                     }
-                    if replacesExecutable {
+                    if changesInstallation {
                         try UpdateDrain.advance(in: scheduler.directory)
+                        advanced = true
+                    }
+                    if replacesExecutable {
                         try JSONEncoder().encode(UpdateReceipt(current: next, previous: current)).write(
                             to: receiptURL, options: .atomic)
                         try replace(backup, previous(in: updates))
                     }
+                    stateBackup?.discard()
                 } catch {
                     let failure = error
                     do {
@@ -171,10 +195,19 @@ enum ServiceUpdate {
                         if replaced {
                             try replace(original, target)
                         }
+                        try stateBackup?.restore(scheduler)
                         if wrotePlist, let plist, let originalPlist {
                             try originalPlist.write(to: plist.url, options: .atomic)
                         }
                         try previousReceipt.write(to: receiptURL, options: .atomic)
+                        if advanced {
+                            let file = scheduler.directory.appendingPathComponent("generation")
+                            if let generation {
+                                try generation.write(to: file, options: .atomic)
+                            } else {
+                                try manager.removeItem(at: file)
+                            }
+                        }
                         if restart {
                             try service.start()
                         }

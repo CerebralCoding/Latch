@@ -158,7 +158,7 @@ struct ScheduledTask: Codable, Equatable, Identifiable {
 }
 
 struct SchedulerState: Codable, Equatable {
-    static let schemaVersion = 1
+    static let schemaVersion = 2
     var version = Self.schemaVersion
     var jobs: [DurableJobRecord] = []
     var tasks: [ScheduledTask] = []
@@ -168,6 +168,8 @@ struct SchedulerState: Codable, Equatable {
     var quietSince: Double?
     var quietPeak: SensorSnapshot?
     var idleBaseline: IdleBaseline?
+
+    var isDrained: Bool { tasks.isEmpty && jobs.allSatisfy(\.complete) }
 
     mutating func resetCooldowns() {
         quietSince = nil

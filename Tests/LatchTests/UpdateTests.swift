@@ -78,6 +78,180 @@ private final class UpdateFixture {
     func contents(_ url: URL) throws -> String {
         try String(contentsOf: url, encoding: .utf8)
     }
+
+    var stateFile: URL { scheduler.directory.appendingPathComponent("state.json") }
+    var receipt: URL { ServiceUpdate.receipt(in: updates) }
+
+    func seedPreviousRelease() throws -> String {
+        let installation: MCPValue = [
+            "current": ["release": "0.23.0", "serviceRevision": 1, "sha256": .string(try BuildIdentity.digest(target))]
+        ]
+        let id = UUID().uuidString
+        let state: MCPValue = [
+            "version": 1, "tasks": [], "quietSince": 15,
+            "jobs": [
+                [
+                    "id": .string(id), "state": "completed", "complete": true,
+                    "protocolTask": true, "submissionScope": "scope", "environment": .object([:]),
+                    "createdAt": 1, "updatedAt": 2,
+                    "submission": [
+                        "name": "retained", "requestKey": "original", "owner": "owner", "sessionID": "session",
+                        "workingDirectory": .string(fixture.directory.path), "executable": "/usr/bin/true",
+                        "arguments": ["--", "a b"], "input": "closed", "columns": 80, "rows": 24,
+                        "classification": "sensitive", "measurement": true, "checkpoints": true,
+                    ],
+                ]
+            ],
+        ]
+        let store = try DurableJobs(scheduler: scheduler)
+        let result: MCPValue = ["jobID": .string(id), "complete": true, "stdout": "saved"]
+        try JSONEncoder().encode(result).write(to: store.file(id, "result.json"))
+        try JSONEncoder().encode(installation).write(to: receipt)
+        try JSONEncoder().encode(state).write(to: stateFile)
+        return id
+    }
+}
+
+@Test func `update and rollback preserve retained results, scoped retries and newer jobs`() throws {
+    let f = try UpdateFixture()
+    let id = try f.seedPreviousRelease()
+    let store = try DurableJobs(scheduler: f.scheduler)
+    let original = try Data(contentsOf: f.stateFile)
+    #expect(throws: LatchError.self) { try store.records() }
+    #expect(try Data(contentsOf: f.stateFile) == original)
+    #expect(try f.apply())
+    let receipt = try JSONDecoder().decode(UpdateReceipt.self, from: Data(contentsOf: f.receipt))
+    #expect(receipt.current.schedulerSchema == 2)
+    #expect(receipt.previous?.schedulerSchema == 1)
+    let state = try f.scheduler.snapshot()
+    #expect(state.version == 2)
+    #expect(state.quietSince == 15)
+    let retry = try MCPSubmission([
+        "requestKey": "original", "name": "retained", "workingDirectory": .string(f.fixture.directory.path),
+        "executable": "/usr/bin/true", "arguments": ["--", "a b"], "classification": "benchmark",
+        "checkpoints": true, "sessionID": "reconnected",
+    ])
+    let job = try store.submit(retry, scope: "scope")
+    #expect(job.id == id)
+    #expect(job.protocolTask)
+    #expect(job.submission.owner == "owner")
+    #expect(job.submission.sessionID == "session")
+    #expect(throws: MCPFailure.self) { try store.submit(retry, scope: "other") }
+    #expect(try MCPJob(record: job, store: store).result(includeOutput: true)["stdout"] == "saved")
+    for kind in ["ordinary", "exclusive", "benchmark"] {
+        let submission = try MCPSubmission([
+            "requestKey": .string(kind), "name": "new", "workingDirectory": .string(f.fixture.directory.path),
+            "executable": "/usr/bin/true", "classification": .string(kind),
+        ])
+        let accepted = try store.submit(submission)
+        try store.publish(accepted.id, result: ["state": "completed", "complete": true, "stdout": .string(kind)])
+    }
+    let retained = try store.records()
+    let updated = try Data(contentsOf: f.stateFile)
+    #expect(try !f.apply())
+    #expect(try Data(contentsOf: f.stateFile) == updated)
+    #expect(try f.apply(rollback: true))
+    let old = try JSONDecoder().decode(MCPValue.self, from: Data(contentsOf: f.stateFile))
+    #expect(old["version"] == 1)
+    guard case .array(let jobs) = old["jobs"] else {
+        Issue.record("rollback lost the retained jobs")
+        return
+    }
+    #expect(jobs.map { $0["id"]?.string } == retained.map(\.id))
+    #expect(jobs.map { $0["submission"]?["classification"] } == ["sensitive", "ordinary", "sensitive", "sensitive"])
+    #expect(jobs.map { $0["submission"]?["measurement"] } == [true, false, false, true])
+    #expect(jobs.first?["submission"]?["checkpoints"] == true)
+    #expect(try f.apply())
+    #expect(try store.records() == retained)
+    for record in retained {
+        let result = try MCPJob(record: record, store: store).result(includeOutput: true)
+        #expect(result["stdout"]?.string == (record.id == id ? "saved" : record.submission.requestKey))
+    }
+}
+
+@Test func `reapplying the same build upgrades three-class schema 1 queues without losing rollback`() throws {
+    let f = try UpdateFixture()
+    _ = try f.seedPreviousRelease()
+    _ = try f.apply()
+    let current = try f.scheduler.snapshot()
+    var earlier = current
+    earlier.version = 1
+    try JSONEncoder().encode(earlier).write(to: f.stateFile, options: .atomic)
+    let receipt = try Data(contentsOf: f.receipt)
+    f.loaded = false
+    f.events = []
+    #expect(try !f.apply())
+    #expect(try f.scheduler.snapshot() == current)
+    #expect(try Data(contentsOf: f.receipt) == receipt)
+    #expect(try f.contents(ServiceUpdate.previous(in: f.updates)) == "old")
+    #expect(f.events.isEmpty)
+}
+
+@Test func `pending schema 1 tickets block migration without changing their queue`() throws {
+    let f = try UpdateFixture()
+    let store = try DurableJobs(scheduler: f.scheduler)
+    _ = try store.submit(
+        MCPSubmission([
+            "requestKey": "pending", "name": "pending", "workingDirectory": .string(f.fixture.directory.path),
+            "executable": "/usr/bin/true", "classification": "exclusive",
+        ]))
+    var state = try f.scheduler.snapshot()
+    state.version = 1
+    let encoder = JSONEncoder()
+    encoder.userInfo[.schedulerSchema] = 1
+    let original = try encoder.encode(state)
+    try original.write(to: f.stateFile, options: .atomic)
+    do {
+        _ = try f.apply()
+        Issue.record("update passed a pending ticket")
+    } catch let error as LatchError {
+        #expect(error.exitCode == 75)
+    }
+    #expect(f.events.isEmpty)
+    #expect(try Data(contentsOf: f.stateFile) == original)
+}
+
+@Test func `failed migration restart restores the exact state and receipt in both directions`() throws {
+    for rollback in [false, true] {
+        let f = try UpdateFixture()
+        _ = try f.seedPreviousRelease()
+        if rollback { _ = try f.apply() }
+        let state = try Data(contentsOf: f.stateFile)
+        let receipt = try Data(contentsOf: f.receipt)
+        let generation = try UpdateDrain.generation(in: f.scheduler.directory)
+        f.failStart = true
+        #expect(throws: LatchError.self) { try f.apply(rollback: rollback) }
+        #expect(f.loaded)
+        #expect(try f.contents(f.target) == (rollback ? "new" : "old"))
+        #expect(try Data(contentsOf: f.stateFile) == state)
+        #expect(try Data(contentsOf: f.receipt) == receipt)
+        #expect(try UpdateDrain.generation(in: f.scheduler.directory) == generation)
+    }
+}
+
+@Test func `failure to save the previous binary undoes migration and generation change`() throws {
+    let f = try UpdateFixture()
+    _ = try f.seedPreviousRelease()
+    let state = try Data(contentsOf: f.stateFile)
+    let receipt = try Data(contentsOf: f.receipt)
+    try FileManager.default.createDirectory(
+        at: ServiceUpdate.previous(in: f.updates), withIntermediateDirectories: false)
+    #expect(throws: LatchError.self) { try f.apply() }
+    #expect(f.startedBinaries == ["new", "old"])
+    #expect(try Data(contentsOf: f.stateFile) == state)
+    #expect(try Data(contentsOf: f.receipt) == receipt)
+    #expect(try UpdateDrain.generation(in: f.scheduler.directory) == nil)
+}
+
+@Test func `update refuses damaged or unknown queue formats before stopping the service`() throws {
+    let f = try UpdateFixture()
+    for bytes in [Data("invalid".utf8), try JSONEncoder().encode(SchedulerState(version: 3))] {
+        try bytes.write(to: f.stateFile)
+        #expect(throws: LatchError.self) { try f.apply() }
+        #expect(try Data(contentsOf: f.stateFile) == bytes)
+        #expect(try f.contents(f.target) == "old")
+        #expect(f.events.isEmpty)
+    }
 }
 
 @Test func `update options cannot choose a different queue`() throws {
@@ -177,10 +351,13 @@ private final class UpdateFixture {
 
 @Test func `drain blocks new admissions and times out without replacing anything`() throws {
     let f = try UpdateFixture()
+    _ = try f.seedPreviousRelease()
+    let state = try Data(contentsOf: f.stateFile)
     let permit = try UpdateDrain.admit(in: f.scheduler.directory)
     try withExtendedLifetime(permit) {
         #expect(throws: LatchError.self) { try f.apply() }
         #expect(try f.contents(f.target) == "old")
+        #expect(try Data(contentsOf: f.stateFile) == state)
         #expect(f.events.isEmpty)
         #expect(try UpdateDrain.generation(in: f.scheduler.directory) == nil)
         let drain = try UpdateDrain(scheduler: f.scheduler)

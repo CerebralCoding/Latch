@@ -1593,19 +1593,29 @@ func `MCP cancels the workload process group and escalates after TERM`(mode: Str
     let store = try DurableJobs(scheduler: scheduler)
     let service = try mcpService(scheduler)
     try withExtendedLifetime(service) {
-        let older = try store.submit(MCPSubmission(submission(fixture)))
-        let newer = try store.submit(MCPSubmission(submission(fixture)))
+        func ticket() throws -> DurableJobRecord {
+            try store.submit(MCPSubmission(interactiveSubmission(fixture, mode: "pipe-input", input: "pipe")))
+        }
+        let older = try ticket()
+        let newer = try ticket()
         try store.launch(newer.id, executable: fixture.executable)
         #expect(try scheduler.snapshot().tasks.map(\.id) == [older.id, newer.id])
         try store.recover(executable: fixture.executable)
         try admission(scheduler, expectedTasks: 2)
         let first = try MCPClient(fixture: fixture)
+        _ = try outputUntil(first, job: older.id, contains: "ready")
+        let state = try scheduler.snapshot()
+        #expect(state.tasks.filter { $0.state == .running }.map(\.id) == [older.id])
+        #expect(state.tasks.filter { $0.state == .queued }.map(\.id) == [newer.id])
+        _ = try delivered(first, job: older.id, tool: "latch_input", arguments: ["eof": true])
         #expect(
             try first.tool("latch_wait", arguments: ["jobID": .string(older.id), "timeoutSeconds": 4])["result"]?[
                 "structuredContent"]?["succeeded"] == true)
         #expect(try store.records().first(where: { $0.id == newer.id })?.complete == false)
         try admission(scheduler)
         let second = try MCPClient(fixture: fixture)
+        _ = try outputUntil(second, job: newer.id, contains: "ready")
+        _ = try delivered(second, job: newer.id, tool: "latch_input", arguments: ["eof": true])
         #expect(
             try second.tool("latch_wait", arguments: ["jobID": .string(newer.id), "timeoutSeconds": 4])["result"]?[
                 "structuredContent"]?["succeeded"] == true)

@@ -207,7 +207,7 @@ enum CLIHelp {
                   - Check progress with 'latch list --json' or 'latch view --json' (cached; never actively samples).
                   - Exit 64: bad usage or request exceeds machine capacity (cores or memory minus 10% reserve).
                   - Exit 73: unsatisfiable memory shortfall held outside Latch; do not resubmit unchanged.
-                  - Replaced 'latch schedule' (--mode batch is now default; --mode isolated is --exclusive).
+                  - Moving from 0.23? Use 'run --exclusive' for the old 'run' and 'run' for 'run --shared' or 'schedule --mode batch'.
                 \(file)
                 """
         case .benchmark:
@@ -249,7 +249,7 @@ enum CLIHelp {
                   - Missing or stale temperature sensors block admission.
                   - Everything after -- goes verbatim to COMMAND.
                   - Do not nest Latch calls inside a running Latch job.
-                  - Replaced 'latch schedule --benchmark' and 'latch run --benchmark'.
+                  - Use 'benchmark' for measurements previously run with 'schedule --mode isolated'.
                 \(file)
                 """
         case .wait:

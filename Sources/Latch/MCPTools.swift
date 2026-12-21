@@ -238,19 +238,22 @@ struct MCPSubmission: Codable, Equatable {
         columns = try container.decode(Int.self, forKey: .columns)
         rows = try container.decode(Int.self, forKey: .rows)
         checkpoints = try container.decode(Bool.self, forKey: .checkpoints)
-        let legacyMeasurement = try container.decodeIfPresent(Bool.self, forKey: .measurement) ?? false
-        let rawClassification = try container.decode(String.self, forKey: .classification)
-        let parsed: Classification
-        if rawClassification == "sensitive" {
-            parsed = .exclusive
-        } else if let valid = Classification(rawValue: rawClassification) {
-            parsed = valid
+        // Early three-class builds already wrote the new fields under schema 1.
+        if decoder.userInfo[.schedulerSchema] as? Int == 1, container.contains(.measurement) {
+            let raw = try container.decode(String.self, forKey: .classification)
+            let measurement = try container.decode(Bool.self, forKey: .measurement)
+            guard raw == "ordinary" || raw == "sensitive" else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .classification, in: container, debugDescription: "unknown scheduler classification")
+            }
+            classification = (checkpoints || measurement) ? .benchmark : (raw == "sensitive" ? .exclusive : .ordinary)
         } else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .classification, in: container,
-                debugDescription: "unknown classification '\(rawClassification)'")
+            classification = try container.decode(Classification.self, forKey: .classification)
+            guard !container.contains(.measurement), !checkpoints || classification == .benchmark else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .classification, in: container, debugDescription: "inconsistent scheduler classification")
+            }
         }
-        classification = (checkpoints || legacyMeasurement) ? .benchmark : parsed
         owner = try container.decodeIfPresent(String.self, forKey: .owner)
         sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID)
     }
@@ -266,7 +269,12 @@ struct MCPSubmission: Codable, Equatable {
         try container.encode(columns, forKey: .columns)
         try container.encode(rows, forKey: .rows)
         try container.encode(checkpoints, forKey: .checkpoints)
-        try container.encode(classification, forKey: .classification)
+        if encoder.userInfo[.schedulerSchema] as? Int == 1 {
+            try container.encode(classification == .ordinary ? "ordinary" : "sensitive", forKey: .classification)
+            try container.encode(classification == .benchmark, forKey: .measurement)
+        } else {
+            try container.encode(classification, forKey: .classification)
+        }
         try container.encodeIfPresent(owner, forKey: .owner)
         try container.encodeIfPresent(sessionID, forKey: .sessionID)
     }

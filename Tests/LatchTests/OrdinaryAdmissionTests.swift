@@ -134,7 +134,7 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     #expect(throws: MCPFailure.self) { try MCPSubmission(arguments) }
 }
 
-@Test func `persisted state JSON migrates legacy measurement and sensitive submissions on decode`() throws {
+@Test func `only the schema 1 updater accepts legacy measurement and sensitive submissions`() throws {
     let cases: [(rawClass: String, measurement: Bool, checkpoints: Bool, expected: MCPSubmission.Classification)] = [
         ("ordinary", false, false, .ordinary),
         ("sensitive", false, false, .exclusive),
@@ -143,6 +143,7 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
         ("ordinary", false, true, .benchmark),
     ]
     let decoder = JSONDecoder()
+    decoder.userInfo[.schedulerSchema] = 1
     let encoder = JSONEncoder()
     for testCase in cases {
         let json: MCPValue = [
@@ -152,7 +153,9 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
             "classification": .string(testCase.rawClass),
             "measurement": .bool(testCase.measurement),
         ]
-        let decoded = try decoder.decode(MCPSubmission.self, from: encoder.encode(json))
+        let data = try encoder.encode(json)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(MCPSubmission.self, from: data) }
+        let decoded = try decoder.decode(MCPSubmission.self, from: data)
         #expect(decoded.classification == testCase.expected)
         let reencoded = try decoder.decode(MCPValue.self, from: encoder.encode(decoded))
         #expect(reencoded["measurement"] == nil)

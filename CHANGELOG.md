@@ -2,6 +2,15 @@
 
 Versions before 0.17.0 describe development milestones. Changes made while a version remained unchanged are grouped under that version.
 
+## 0.24.0
+
+- **`latch run` now allows concurrent work.** Use `latch run --exclusive` to keep other jobs out and `latch benchmark` for controlled measurements. These commands replace `schedule` and `guard`.
+- MCP submissions require `classification` set to `ordinary`, `exclusive`, or `benchmark`. Checkpoints require `benchmark`. Remove the `measurement` flag from requests.
+- All jobs require nominal OS thermal state. Only benchmarks wait for a quiet machine and, by default, CPU and GPU temperatures at or below 50°C for ten seconds.
+- Updates and rollbacks convert retained job classifications and preserve results and retry keys.
+
+Thanks to [@STRML](https://github.com/STRML) for the scheduling redesign, supervisor fix and migration testing in [#5](https://github.com/CerebralCoding/Latch/pull/5).
+
 ## 0.23.0
 
 Latch now rejects impossible resource requests and gives prolonged memory stalls a clear outcome, helping shared queues keep moving.
