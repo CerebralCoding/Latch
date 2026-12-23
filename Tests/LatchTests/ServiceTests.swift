@@ -49,17 +49,17 @@ private func coolSensors(at uptime: Double) -> SensorSnapshot {
     #expect(NativeSMC.decodeTemperature([40], type: NativeSMC.key("sp78")) == nil)
 }
 
-@Test func `service and guard options validate temperature limits`() throws {
+@Test func `service and benchmark options validate temperature limits`() throws {
     let options = try Options(arguments: [
-        "guard", "--mode", "batch", "--max-cpu-temp", "48", "--max-gpu-temp", "49", "--cooldown", "3.5", "--timeout",
-        "60",
+        "benchmark", "--max-cpu-temp", "48", "--max-gpu-temp", "49", "--cooldown", "3.5", "--timeout",
+        "60", "--", "true",
     ])
     #expect(options.requirements.temperatureGuard == TemperatureGuard(maxCPU: 48, maxGPU: 49, cooldown: 3.5))
     #expect(try Options(arguments: ["service", "install"]).serviceAction == .install)
     for arguments in [
-        ["service"], ["service", "start", "stop"], ["guard", "--cooldown", "nan"],
-        ["guard", "--cooldown", "-1"], ["guard", "--max-cpu-temp", "126"],
-        ["guard", "--max-gpu-temp", "0"], ["guard", "--", "true"], ["list", "--standalone"],
+        ["service"], ["service", "start", "stop"], ["benchmark", "--cooldown", "nan", "--", "true"],
+        ["benchmark", "--cooldown", "-1", "--", "true"], ["benchmark", "--max-cpu-temp", "126", "--", "true"],
+        ["benchmark", "--max-gpu-temp", "0", "--", "true"], ["guard"], ["list", "--standalone"],
     ] {
         #expect(throws: LatchError.self) { try Options(arguments: arguments) }
     }
@@ -109,7 +109,7 @@ private func fakeService(_ scheduler: Scheduler) throws -> FileLatch {
     for index in 0..<DurableJobs.globalOutstandingLimit {
         let submission = try MCPSubmission([
             "requestKey": .string(UUID().uuidString), "name": .string("measurement \(index)"),
-            "executable": "/bin/sleep", "arguments": ["30"], "measurement": true,
+            "executable": "/bin/sleep", "arguments": ["30"], "classification": "benchmark",
             "workingDirectory": .string(fixture.directory.path),
         ])
         ids.append(try jobs.submit(submission).id)
@@ -155,7 +155,7 @@ private func fakeService(_ scheduler: Scheduler) throws -> FileLatch {
     let service = try fakeService(scheduler)
     try withExtendedLifetime(service) {
         let child = try fixture.launch([
-            "schedule", "--mode", "batch", "--cooldown", "2", "--", "/usr/bin/printf", "%s", "admitted",
+            "benchmark", "--cooldown", "2", "--", "/usr/bin/printf", "%s", "admitted",
         ])
         try waitForTask(scheduler)
         #expect(child.process.isRunning)
@@ -204,7 +204,7 @@ private func fakeService(_ scheduler: Scheduler) throws -> FileLatch {
         }
         #expect(try #require(scheduler.snapshot().lastSensorAttempt) > first)
         #expect(try scheduler.snapshot().tasks.isEmpty)
-        let child = try fixture.launch(["guard"])
+        let child = try fixture.launch(["benchmark", "--", "/bin/sleep", "30"])
         try waitForTask(scheduler)
         let idleSample = try #require(scheduler.snapshot().lastSensorAttempt)
         let activeDeadline = ProcessInfo.processInfo.systemUptime + 5
@@ -252,7 +252,7 @@ private func fakeService(_ scheduler: Scheduler) throws -> FileLatch {
     let fixture = try Fixture()
     let scheduler = try Scheduler(path: fixture.lockPath)
     let service = try fakeService(scheduler)
-    let child = try fixture.launch(["schedule", "--mode", "batch", "--cooldown", "0", "--", "/bin/sleep", "30"])
+    let child = try fixture.launch(["run", "--", "/bin/sleep", "30"])
     try waitForTask(scheduler)
     try scheduler.transaction { $0.record(coolSensors(at: ProcessInfo.processInfo.systemUptime)) }
     try waitForTask(scheduler, state: .running)
@@ -267,12 +267,12 @@ private func fakeService(_ scheduler: Scheduler) throws -> FileLatch {
     #expect(try scheduler.snapshot().tasks.isEmpty)
 }
 
-@Test func `guard times out without the client collecting sensors`() throws {
+@Test func `benchmark times out without the client collecting sensors`() throws {
     let fixture = try Fixture()
     let scheduler = try Scheduler(path: fixture.lockPath)
     let service = try fakeService(scheduler)
     try withExtendedLifetime(service) {
-        let child = try fixture.launch(["guard", "--timeout", "0.1"])
+        let child = try fixture.launch(["benchmark", "--timeout", "0.1", "--", "/usr/bin/true"])
         #expect(try fixture.finish(child) == 75)
         #expect(child.errors.contains("fresh sensors"))
         #expect(try scheduler.snapshot().lastSensorAttempt == nil)
@@ -338,7 +338,7 @@ private func fakeService(_ scheduler: Scheduler) throws -> FileLatch {
         #expect(view.nextTaskID == id)
         #expect(view.tasks[1].queuePosition == 1)
         #expect(view.tasks[1].blockedBy == "waiting for running tasks to drain")
-        #expect(view.tasks[1].cooldownRemainingSeconds == 5)
+        #expect(view.tasks[1].cooldownRemainingSeconds == 10)
         try scheduler.transaction { $0.sensors?.uptime -= 10 }
         let stale = try SchedulerView(scheduler: scheduler)
         #expect(!stale.sensorsFresh)

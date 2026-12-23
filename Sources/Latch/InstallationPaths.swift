@@ -75,6 +75,16 @@ enum ServiceInstall {
             throw LatchError(
                 "installation already exists; use update or resolve the conflicting path first", exitCode: 74)
         }
+        // Uninstall retains the queue, including jobs from a previous release.
+        let scheduler = try Scheduler(path: queue)
+        let drain: UpdateDrain?
+        if let state = try SchedulerStateFile.readForUpdate(scheduler), state.version != SchedulerState.schemaVersion {
+            drain = try UpdateDrain(scheduler: scheduler)
+        } else {
+            drain = nil
+        }
+        defer { drain?.finish() }
+        try drain?.wait(timeout: 0)
         try manager.createDirectory(at: paths.executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         try manager.createDirectory(at: paths.plist.deletingLastPathComponent(), withIntermediateDirectories: true)
         try InstallationPaths.privateDirectory(paths.logs)
@@ -92,14 +102,19 @@ enum ServiceInstall {
         var wrotePlist = false
         var wroteReceipt = false
         var attemptedStart = false
+        var stateBackup: SchedulerStateFile.Backup?
         do {
             try data.write(to: paths.plist, options: .withoutOverwriting)
             wrotePlist = true
             try JSONEncoder().encode(UpdateReceipt(current: identity, previous: nil)).write(
                 to: ServiceUpdate.receipt(in: paths.updates), options: .withoutOverwriting)
             wroteReceipt = true
+            if drain != nil {
+                stateBackup = try SchedulerStateFile.migrate(scheduler, to: identity.schedulerSchema)
+            }
             attemptedStart = true
             try service.start()
+            stateBackup?.discard()
         } catch {
             let failure = error
             if attemptedStart {
@@ -109,6 +124,7 @@ enum ServiceInstall {
                         exitCode: 74)
                 }
             }
+            try stateBackup?.restore(scheduler)
             try manager.removeItem(at: paths.executable)
             if wrotePlist { try manager.removeItem(at: paths.plist) }
             if wroteReceipt { try manager.removeItem(at: ServiceUpdate.receipt(in: paths.updates)) }

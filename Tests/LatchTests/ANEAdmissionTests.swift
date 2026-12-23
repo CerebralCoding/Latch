@@ -17,11 +17,11 @@ import Testing
             aneActivity: source.map { ANEActivity(fraction: activity, source: $0) })
     }
 
-    private func task(measurement: Bool = true, classification: MCPSubmission.Classification = .ordinary)
+    private func task(classification: MCPSubmission.Classification = .benchmark)
         -> ScheduledTask
     {
         let plan = TaskPlanner.plan(
-            arguments: [], measurement: measurement, classification: classification,
+            arguments: [], classification: classification,
             cpuCount: 8, memoryMiB: 32000)
         var task = ScheduledTask(
             id: UUID().uuidString, name: "ANE check", pid: 0, arguments: [],
@@ -146,15 +146,15 @@ import Testing
         #expect(state.quietPeak?.aneWatts == 0)
     }
 
-    @Test func ordinaryAndSensitiveCorrectnessDoNotAcquireMeasurementActivityGuards() {
-        for classification in [MCPSubmission.Classification.ordinary, .sensitive] {
-            let task = task(measurement: false, classification: classification)
+    @Test func ordinaryAndExclusiveCorrectnessDoNotAcquireMeasurementActivityGuards() {
+        for classification in [MCPSubmission.Classification.ordinary, .exclusive] {
+            let task = task(classification: classification)
             let state = SchedulerState(tasks: [task], sensors: sample(activity: 0.9, watts: 4))
             #expect(SchedulingPolicy.reason(for: task, in: state, now: 100) == nil)
         }
-        var running = task(measurement: false)
+        var running = task(classification: .ordinary)
         running.state = .running
-        let next = task(measurement: false)
+        let next = task(classification: .ordinary)
         let state = SchedulerState(tasks: [running, next], sensors: sample(activity: 0.9, watts: 4))
         #expect(SchedulingPolicy.reason(for: next, in: state, now: 100) == nil)
     }

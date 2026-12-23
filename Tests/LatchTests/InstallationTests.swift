@@ -52,6 +52,7 @@ private final class InstallationFixture {
     let record = try JSONDecoder().decode(
         UpdateReceipt.self, from: Data(contentsOf: ServiceUpdate.receipt(in: f.paths.updates)))
     #expect(record.current.sha256 == (try BuildIdentity.digest(f.paths.executable)))
+    #expect(record.current.schedulerSchema == SchedulerState.schemaVersion)
     #expect(record.previous == nil)
     for directory in [f.paths.logs, f.paths.updates] {
         let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
@@ -68,6 +69,20 @@ private final class InstallationFixture {
     #expect(f.events == ["start", "stop", "start"])
     #expect(try String(contentsOf: ServiceUpdate.previous(in: f.paths.updates), encoding: .utf8) == "executable")
     #expect(!InstallationPaths.exists(f.paths.executable.appendingPathExtension("previous")))
+}
+
+@Test func `reinstall migrates retained state only if the new service starts`() throws {
+    let f = try InstallationFixture()
+    let scheduler = try Scheduler(path: f.fixture.lockPath)
+    let file = scheduler.directory.appendingPathComponent("state.json")
+    let original = try JSONEncoder().encode(SchedulerState(version: 1, quietSince: 12))
+    try original.write(to: file)
+    f.failStart = true
+    #expect(throws: LatchError.self) { try f.install() }
+    #expect(try Data(contentsOf: file) == original)
+    f.failStart = false
+    try f.install()
+    #expect(try scheduler.snapshot() == SchedulerState(quietSince: 12))
 }
 
 @Test func `initial install preserves occupied paths including dangling links and refuses a loaded service`() throws {

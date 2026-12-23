@@ -1,9 +1,9 @@
 import Foundation
 
 struct TemperatureGuard: Codable, Equatable {
-    var maxCPU = 55.0
-    var maxGPU = 55.0
-    var cooldown = 5.0
+    var maxCPU = 50.0
+    var maxGPU = 50.0
+    var cooldown = 10.0
 
     func validate() throws {
         guard maxCPU.isFinite, maxGPU.isFinite, (1...125).contains(maxCPU), (1...125).contains(maxGPU),

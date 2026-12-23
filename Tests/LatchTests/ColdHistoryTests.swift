@@ -82,7 +82,7 @@ func `cold history fails closed when evidence is unsuitable`(condition: String) 
     if condition == "completed" {
         let submission = try MCPSubmission([
             "requestKey": "cold-history", "name": "completed", "executable": "/usr/bin/true",
-            "workingDirectory": "/",
+            "workingDirectory": "/", "classification": "exclusive",
         ])
         state.jobs = [
             DurableJobRecord(id: UUID().uuidString, submission: submission, state: "completed", complete: true)

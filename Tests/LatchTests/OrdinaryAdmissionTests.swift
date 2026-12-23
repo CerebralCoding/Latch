@@ -13,7 +13,7 @@ private func ordinarySensors(cores: Int = 8, memory: Int = 32000, uptime: Double
 
 private func ordinaryTask(cores: Int = 8, memory: Int = 32000) -> ScheduledTask {
     let plan = TaskPlanner.plan(
-        arguments: ["unchanged"], measurement: false, classification: .ordinary,
+        arguments: ["unchanged"], classification: .ordinary,
         cpuCount: cores, memoryMiB: memory)
     return ScheduledTask(
         id: UUID().uuidString, name: "ordinary", pid: 0, arguments: plan.arguments,
@@ -50,7 +50,8 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     state.sensors = ordinarySensors(uptime: 11)
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == nil)
     state.sensors?.cpuTemperature = 90
-    #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) != nil)
+    state.sensors?.gpuTemperature = 88
+    #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == nil)
     state.sensors = ordinarySensors(uptime: 11)
     state.sensors?.memoryAvailableMiB = 4000
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 11) == "insufficient memory headroom")
@@ -79,13 +80,29 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == "waiting for fresh sensors")
     state.sensors = ordinarySensors()
     state.sensors?.cpuTemperature = nil
-    #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) != nil)
+    #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == nil)
+    var bench = ScheduledTask(
+        id: UUID().uuidString, name: "bench", pid: 0, arguments: ["bench"],
+        requirements: TaskPlanner.plan(arguments: ["bench"], classification: .benchmark, cpuCount: 8, memoryMiB: 32000)
+            .requirements)
+    var quietSensors = ordinarySensors()
+    quietSensors.cpuActive = 0
+    quietSensors.busiestCore = 0
+    quietSensors.cpuTemperature = 40
+    quietSensors.gpuTemperature = 40
+    bench.coolSince = 0
+    var benchState = SchedulerState(tasks: [bench], sensors: quietSensors, quietSince: 0)
+    #expect(SchedulingPolicy.reason(for: bench, in: benchState, now: 10) == nil)
+    benchState.sensors?.cpuTemperature = nil
+    #expect(SchedulingPolicy.reason(for: bench, in: benchState, now: 10) == "CPU/GPU temperature sensors unavailable")
+    benchState.sensors?.cpuTemperature = 90
+    #expect(SchedulingPolicy.reason(for: bench, in: benchState, now: 10)?.hasPrefix("temperature guard:") == true)
     state.sensors = ordinarySensors()
     state.sensors?.cpuActive = 0.9
     #expect(SchedulingPolicy.reason(for: next, in: state, now: 10) == "background CPU load")
 }
 
-@Test func `classification is declarative and cannot downgrade measurements or checkpoints`() throws {
+@Test func `classification is required and checkpoints require benchmark`() throws {
     let fixture = try Fixture()
     var arguments: MCPValue = [
         "requestKey": .string(UUID().uuidString), "name": "classification", "executable": "/usr/bin/true",
@@ -93,16 +110,63 @@ func `ordinary concurrency grows with machine core capacity`(cores: Int) {
     ]
     #expect(try MCPSubmission(arguments).classification == .ordinary)
     var values = try #require(arguments.object)
-    values["measurement"] = true
-    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
-    values.removeValue(forKey: "measurement")
+    values["classification"] = "exclusive"
+    #expect(try MCPSubmission(.object(values)).classification == .exclusive)
+    values["classification"] = "benchmark"
+    #expect(try MCPSubmission(.object(values)).classification == .benchmark)
     values["checkpoints"] = true
-    #expect(try MCPSubmission(.object(values)).measurement)
-    #expect(try MCPSubmission(.object(values)).classification == .sensitive)
+    #expect(try MCPSubmission(.object(values)).classification == .benchmark)
+    for incompatible in ["ordinary", "exclusive"] {
+        values["classification"] = .string(incompatible)
+        #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
+    }
+    values["checkpoints"] = false
+    values["classification"] = "sensitive"
+    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
     values["classification"] = "swiftpm"
     #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
+    values["measurement"] = true
     values["classification"] = nil
+    #expect(throws: MCPFailure.self) { try MCPSubmission(.object(values)) }
+    values["measurement"] = nil
     values["checkpoints"] = nil
     arguments = .object(values)
-    #expect(try MCPSubmission(arguments).classification == .sensitive)
+    #expect(throws: MCPFailure.self) { try MCPSubmission(arguments) }
+}
+
+@Test func `only the schema 1 updater accepts legacy measurement and sensitive submissions`() throws {
+    let cases: [(rawClass: String, measurement: Bool, checkpoints: Bool, expected: MCPSubmission.Classification)] = [
+        ("ordinary", false, false, .ordinary),
+        ("sensitive", false, false, .exclusive),
+        ("ordinary", true, false, .benchmark),
+        ("sensitive", true, false, .benchmark),
+        ("ordinary", false, true, .benchmark),
+    ]
+    let decoder = JSONDecoder()
+    decoder.userInfo[.schedulerSchema] = 1
+    let encoder = JSONEncoder()
+    for testCase in cases {
+        let json: MCPValue = [
+            "requestKey": "k", "name": "job", "executable": "/usr/bin/true", "arguments": [],
+            "workingDirectory": "/tmp", "input": "closed", "columns": 80, "rows": 24,
+            "checkpoints": .bool(testCase.checkpoints),
+            "classification": .string(testCase.rawClass),
+            "measurement": .bool(testCase.measurement),
+        ]
+        let data = try encoder.encode(json)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(MCPSubmission.self, from: data) }
+        let decoded = try decoder.decode(MCPSubmission.self, from: data)
+        #expect(decoded.classification == testCase.expected)
+        let reencoded = try decoder.decode(MCPValue.self, from: encoder.encode(decoded))
+        #expect(reencoded["measurement"] == nil)
+        #expect(reencoded["classification"] == .string(testCase.expected.rawValue))
+    }
+    let bad: MCPValue = [
+        "requestKey": "k", "name": "job", "executable": "/usr/bin/true", "arguments": [],
+        "workingDirectory": "/tmp", "input": "closed", "columns": 80, "rows": 24,
+        "checkpoints": false, "classification": "unknown",
+    ]
+    #expect(throws: DecodingError.self) {
+        try decoder.decode(MCPSubmission.self, from: encoder.encode(bad))
+    }
 }

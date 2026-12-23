@@ -12,7 +12,7 @@ private func readings(_ uptime: Double = 10) -> SensorSnapshot {
 }
 
 @Test func `ordinary exclusive work does not wait for an impossible measurement quiet window`() {
-    let plan = TaskPlanner.plan(arguments: [], measurement: false, cpuCount: 8, memoryMiB: 32000)
+    let plan = TaskPlanner.plan(arguments: [], classification: .exclusive, cpuCount: 8, memoryMiB: 32000)
     let task = ScheduledTask(
         id: UUID().uuidString, name: "ordinary", pid: 0, arguments: [], requirements: plan.requirements)
     let state = SchedulerState(tasks: [task], sensors: readings())

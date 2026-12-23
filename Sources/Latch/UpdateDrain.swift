@@ -35,27 +35,29 @@ final class UpdateDrain {
         intent.release()
     }
 
-    func wait(timeout: Double) throws {
+    @discardableResult
+    func wait(timeout: Double) throws -> Int? {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let watcher = try QueueWatcher(directory: scheduler.directory.path)
         while true {
-            let state = try scheduler.snapshot()
+            let pending = try SchedulerStateFile.readForUpdate(scheduler)?.tasks ?? []
             let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
-            if state.tasks.isEmpty {
+            if pending.isEmpty {
                 try activity.acquire(shared: false, timeout: remaining)
                 try gate.acquire(shared: false, timeout: remaining)
                 // An admission begun before the drain can commit while activity acquisition waits.
-                guard try scheduler.snapshot().tasks.isEmpty else {
+                guard let state = try SchedulerStateFile.readForUpdate(scheduler) else { return nil }
+                guard state.isDrained else {
                     throw LatchError(
                         "accepted work remains queued; retry the update after it completes",
                         exitCode: 75)
                 }
-                return
+                return state.version
             }
             guard remaining > 0 else {
                 throw LatchError("update drain timed out; installed version is unchanged", exitCode: 75)
             }
-            watcher.wait(seconds: min(remaining, 1), pids: state.tasks.map(\.pid))
+            watcher.wait(seconds: min(remaining, 1), pids: pending.map(\.pid))
         }
     }
 

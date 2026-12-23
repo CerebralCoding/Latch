@@ -41,7 +41,7 @@ import Testing
         try store.submit(
             MCPSubmission([
                 "requestKey": .string(UUID().uuidString), "name": "scoped-test", "executable": "/usr/bin/true",
-                "workingDirectory": .string(fixture.directory.path),
+                "workingDirectory": .string(fixture.directory.path), "classification": "exclusive",
             ]), scope: scope)
     }
     var own: [DurableJobRecord] = []

@@ -67,8 +67,7 @@ struct JobSummary: Encodable {
         owner = record.submission.owner
         sessionID = record.submission.sessionID
         state = record.state
-        classification =
-            record.submission.measurement ? "measurement" : record.submission.classification.rawValue
+        classification = record.submission.classification.rawValue
         createdAt = record.createdAt
         complete = record.complete
         finishedAt = record.complete ? record.updatedAt : nil
@@ -80,6 +79,6 @@ struct JobSummary: Encodable {
     var stateLabel: String { stalled == nil ? state : state + " (stalled)" }
 
     static func classification(_ requirements: TaskRequirements) -> String {
-        requirements.measurement ? "measurement" : requirements.mode == .batch ? "ordinary" : "sensitive"
+        requirements.measurement ? "benchmark" : requirements.mode == .batch ? "ordinary" : "exclusive"
     }
 }

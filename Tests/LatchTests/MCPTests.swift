@@ -123,6 +123,7 @@ private final class MCPClient {
             "requestKey": .string(retained.submission.requestKey), "name": .string(retained.submission.name),
             "executable": .string(retained.submission.executable),
             "workingDirectory": .string(f.fixture.directory.path),
+            "classification": .string(retained.submission.classification.rawValue),
         ])
     #expect(try jobID(retry) == retained.id)
     let result = try client.tool("latch_wait", arguments: ["jobID": .string(retained.id), "timeoutSeconds": 0])
@@ -157,16 +158,18 @@ private final class MCPClient {
 }
 
 private func checkpointState(_ client: MCPClient, id: String, state: String, iteration: Int) throws -> MCPValue {
-    let deadline = ProcessInfo.processInfo.systemUptime + 5
+    let deadline = ProcessInfo.processInfo.systemUptime + 15
+    var last: MCPValue?
     while ProcessInfo.processInfo.systemUptime < deadline {
-        let result = try client.tool("latch_wait", arguments: ["jobID": .string(id), "timeoutSeconds": .number(0.02)])[
+        let result = try client.tool("latch_wait", arguments: ["jobID": .string(id), "timeoutSeconds": .number(0.05)])[
             "result"]?["structuredContent"]
+        last = result
         if result?["state"] == .string(state), result?["completedIterations"] == .number(Double(iteration)) {
             return result!
         }
         if result?["complete"] == true { throw LatchError("checkpoint ended early: \(String(describing: result))") }
     }
-    throw LatchError("checkpoint did not reach \(state) iteration \(iteration)")
+    throw LatchError("checkpoint did not reach \(state) iteration \(iteration); last=\(String(describing: last))")
 }
 
 @Test func `MCP diagnostics bound outstanding summaries and explicitly page history across reconnects`() throws {
@@ -279,6 +282,7 @@ private func checkpointState(_ client: MCPClient, id: String, state: String, ite
     try withExtendedLifetime(service) {
         let client = try MCPClient(fixture: fixture)
         var arguments = try #require(interactiveSubmission(fixture, mode: "checkpoints", input: "pipe").object)
+        arguments["classification"] = "benchmark"
         arguments["checkpoints"] = true
         let id = try jobID(client.tool("latch_submit", arguments: .object(arguments)))
         try admission(scheduler)
@@ -334,6 +338,7 @@ func `parked checkpoints survive reconnect and handle cancellation or supervisor
     try withExtendedLifetime(service) {
         let client = try MCPClient(fixture: fixture)
         var arguments = submission(fixture, mode: "checkpoints").object!
+        arguments["classification"] = "benchmark"
         arguments["checkpoints"] = true
         let id = try jobID(client.tool("latch_submit", arguments: .object(arguments)))
         try admission(scheduler)
@@ -546,7 +551,7 @@ func `MCP task result blocks until completion and retains the final result`(mode
         let client = try MCPClient(fixture: fixture)
         var firstArguments = submission(fixture).object!
         firstArguments["name"] = "latency check"
-        firstArguments["measurement"] = true
+        firstArguments["classification"] = "benchmark"
         let first = try jobID(client.tool("latch_submit", arguments: .object(firstArguments)))
         var secondArguments = submission(fixture).object!
         secondArguments["name"] = "correctness check"
@@ -567,7 +572,7 @@ func `MCP task result blocks until completion and retains the final result`(mode
             "result"]?["structuredContent"]
         #expect(pending?["complete"] == false)
         #expect(
-            pending?["progressMessage"]?.string?.contains("FIFO: earlier measurement job latency check (\(first))")
+            pending?["progressMessage"]?.string?.contains("FIFO: earlier benchmark job latency check (\(first))")
                 == true)
         #expect(pending?["progressMessage"]?.string?.contains("CPU activity 20.00%") == true)
         try client.input.fileHandleForWriting.close()
@@ -738,11 +743,11 @@ private func submission(
             fixture.executable.deletingLastPathComponent().appendingPathComponent("LatchTestWorkload").path),
         "arguments": .array(([mode] + arguments).map(MCPValue.string)),
         "workingDirectory": .string(fixture.directory.path),
-        "measurement": false,
+        "classification": "exclusive",
     ]
 }
 
-@Test func `MCP sensitive work serializes and measurements retain bounded admission evidence`() throws {
+@Test func `MCP exclusive work serializes and benchmarks retain bounded admission evidence`() throws {
     let fixture = try Fixture()
     let scheduler = try Scheduler(path: fixture.lockPath)
     let service = try mcpService(scheduler)
@@ -753,7 +758,7 @@ private func submission(
         let b = try jobID(
             client.tool("latch_submit", arguments: interactiveSubmission(fixture, mode: "pipe-input", input: "pipe")))
         var measured = try #require(interactiveSubmission(fixture, mode: "pipe-input", input: "pipe").object)
-        measured["measurement"] = true
+        measured["classification"] = "benchmark"
         let m = try jobID(client.tool("latch_submit", arguments: .object(measured)))
         try admission(scheduler, expectedTasks: 3)
         _ = try outputUntil(client, job: a, contains: "ready")
@@ -799,7 +804,7 @@ private func submission(
         var ids: [String] = []
         for _ in 0..<3 { ids.append(try jobID(client.tool("latch_submit", arguments: ordinary()))) }
         var measured = try #require(ordinary().object)
-        measured["measurement"] = true
+        measured["classification"] = "benchmark"
         let barrier = try jobID(client.tool("latch_submit", arguments: .object(measured)))
         let later = try jobID(client.tool("latch_submit", arguments: ordinary()))
         for id in ids {
@@ -932,6 +937,7 @@ private func jobID(_ response: MCPValue) throws -> String {
         let submission: MCPValue = [
             "requestKey": .string(UUID().uuidString), "name": "clear-me", "executable": "/usr/bin/touch",
             "arguments": [.string(marker.path)], "workingDirectory": .string(fixture.directory.path),
+            "classification": "exclusive",
         ]
         let b = try jobID(client.tool("latch_submit", arguments: submission))
         let c = try jobID(
@@ -1083,9 +1089,14 @@ private func jobID(_ response: MCPValue) throws -> String {
     let properties = try #require(tools[1]["inputSchema"]?["properties"]?.object)
     #expect(
         Set(properties.keys) == [
-            "requestKey", "name", "executable", "arguments", "workingDirectory", "measurement", "input", "columns",
+            "requestKey", "name", "executable", "arguments", "workingDirectory", "input",
+            "columns",
             "rows", "checkpoints", "classification", "scopeToken", "owner", "sessionID",
         ])
+    #expect(properties["classification"]?["default"] == nil)
+    #expect(
+        tools[1]["inputSchema"]?["required"]
+            == .array(["name", "executable", "workingDirectory", "classification"].map(MCPValue.string)))
     #expect(try client.request("unknown")["error"]?["code"] == -32601)
     #expect(try client.tool("service_install")["error"]?["code"] == -32602)
     #expect(try client.tool("latch_view", arguments: ["unexpected": true])["error"]?["code"] == -32602)
@@ -1097,21 +1108,21 @@ private func jobID(_ response: MCPValue) throws -> String {
         ["build", "-c", "release"], ["build", "-j", "8"], ["build-exe", "main.zig"],
         ["-c", "kernel.metal", "-o", "kernel.air"], ["test"], ["infer"],
     ] {
-        let plan = TaskPlanner.plan(arguments: arguments, measurement: false, cpuCount: 12, memoryMiB: 32768)
+        let plan = TaskPlanner.plan(arguments: arguments, classification: .exclusive, cpuCount: 12, memoryMiB: 32768)
         #expect(plan.arguments == arguments)
         #expect(plan.requirements.mode == .isolated)
         #expect(plan.requirements.cpuCores == 12)
         #expect(plan.requirements.memoryMiB == 8192)
         #expect(!plan.requirements.measurement)
-        #expect(plan.requirements.temperatureGuard == TemperatureGuard(maxCPU: 85, maxGPU: 80, cooldown: 0))
+        #expect(plan.requirements.temperatureGuard == nil)
         #expect(plan.admissionTimeout == nil)
     }
-    let measurement = TaskPlanner.plan(arguments: ["build"], measurement: true, cpuCount: 12, memoryMiB: 32768)
+    let measurement = TaskPlanner.plan(arguments: ["build"], classification: .benchmark, cpuCount: 12, memoryMiB: 32768)
     #expect(measurement.requirements.mode == .isolated)
     #expect(measurement.requirements.measurement)
     #expect(measurement.arguments == ["build"])
     #expect(measurement.requirements.temperatureGuard == TemperatureGuard(maxCPU: 50, maxGPU: 50, cooldown: 10))
-    let small = TaskPlanner.plan(arguments: ["build"], measurement: false, cpuCount: 1, memoryMiB: 2048)
+    let small = TaskPlanner.plan(arguments: ["build"], classification: .exclusive, cpuCount: 1, memoryMiB: 2048)
     #expect(small.requirements.cpuCores == 1)
     #expect(small.requirements.memoryMiB == 512)
 }
@@ -1124,11 +1135,15 @@ private func jobID(_ response: MCPValue) throws -> String {
         ("executable", .string("relative")), ("arguments", .array([.string("nul\0byte")])),
         ("mode", .string("unsafe")), ("cooldownSeconds", .number(-1)),
         ("workingDirectory", .string("/missing/latch-test")),
+        ("classification", .null), ("checkpoints", .bool(true)),
     ] {
         var arguments = try #require(submission(fixture).object)
         arguments[key] = invalid
         #expect(try client.tool("latch_submit", arguments: .object(arguments))["error"]?["code"] == -32602)
     }
+    var missingClassification = try #require(submission(fixture).object)
+    missingClassification.removeValue(forKey: "classification")
+    #expect(try client.tool("latch_submit", arguments: .object(missingClassification))["error"]?["code"] == -32602)
     let missingService = try client.tool("latch_submit", arguments: submission(fixture))
     #expect(missingService["error"]?["code"] == -32000)
     #expect(missingService["error"]?["data"]?["reason"] == "scheduler_unavailable")
@@ -1578,19 +1593,29 @@ func `MCP cancels the workload process group and escalates after TERM`(mode: Str
     let store = try DurableJobs(scheduler: scheduler)
     let service = try mcpService(scheduler)
     try withExtendedLifetime(service) {
-        let older = try store.submit(MCPSubmission(submission(fixture)))
-        let newer = try store.submit(MCPSubmission(submission(fixture)))
+        func ticket() throws -> DurableJobRecord {
+            try store.submit(MCPSubmission(interactiveSubmission(fixture, mode: "pipe-input", input: "pipe")))
+        }
+        let older = try ticket()
+        let newer = try ticket()
         try store.launch(newer.id, executable: fixture.executable)
         #expect(try scheduler.snapshot().tasks.map(\.id) == [older.id, newer.id])
         try store.recover(executable: fixture.executable)
         try admission(scheduler, expectedTasks: 2)
         let first = try MCPClient(fixture: fixture)
+        _ = try outputUntil(first, job: older.id, contains: "ready")
+        let state = try scheduler.snapshot()
+        #expect(state.tasks.filter { $0.state == .running }.map(\.id) == [older.id])
+        #expect(state.tasks.filter { $0.state == .queued }.map(\.id) == [newer.id])
+        _ = try delivered(first, job: older.id, tool: "latch_input", arguments: ["eof": true])
         #expect(
             try first.tool("latch_wait", arguments: ["jobID": .string(older.id), "timeoutSeconds": 4])["result"]?[
                 "structuredContent"]?["succeeded"] == true)
         #expect(try store.records().first(where: { $0.id == newer.id })?.complete == false)
         try admission(scheduler)
         let second = try MCPClient(fixture: fixture)
+        _ = try outputUntil(second, job: newer.id, contains: "ready")
+        _ = try delivered(second, job: newer.id, tool: "latch_input", arguments: ["eof": true])
         #expect(
             try second.tool("latch_wait", arguments: ["jobID": .string(newer.id), "timeoutSeconds": 4])["result"]?[
                 "structuredContent"]?["succeeded"] == true)

@@ -11,7 +11,7 @@ Follow these instructions when the user asks you to install and configure Latch,
 3. For a new installation, download the version-pinned installer from the official release. Run these commands separately in the current working directory:
 
    ```sh
-   /usr/bin/curl --fail --location --proto '=https' --proto-redir '=https' https://github.com/CerebralCoding/Latch/releases/download/v0.23.0/install.sh --output latch-install.sh
+   /usr/bin/curl --fail --location --proto '=https' --proto-redir '=https' https://github.com/CerebralCoding/Latch/releases/download/v0.24.0/install.sh --output latch-install.sh
    /bin/sh latch-install.sh
    ```
 
@@ -49,7 +49,7 @@ Follow MCP initialization instructions and the [usage reference](https://github.
 ### Workloads and submission
 
 - Route finite builds, tests, benchmarks, profiling and inference through Latch MCP. Never queue dev servers, watch modes, REPLs, daemons or persistent model servers. Long finite jobs are supported.
-- Submit the actual foreground executable, literal arguments and an absolute working directory. Would concurrent unrelated work invalidate the result, or merely make it finish later? Explicitly choose `ordinary`, `measurement: false` for the latter, including independent builds, CPU/GPU correctness checks, numerical parity, and model-quality evaluations. Using Metal, running inference, long duration, or serializing tests inside one process does not require machine-wide exclusivity. Use `sensitive` only for a concrete conflict requiring exclusive execution; serialize your own conflicting operations without reserving the whole Mac when possible. Set `measurement: true` for machine-performance measurements such as latency, throughput, resource consumption or profiling; it always forces sensitive admission. Names such as “benchmark” and incidental elapsed-time logging do not determine classification. Latch owns budgets, admission, thermal guards and cooling; agents do not plan them.
+- Submit the actual foreground executable, literal arguments and an absolute working directory. `classification` is required on every submission. Would concurrent unrelated work invalidate the result, or merely make it finish later? Choose `ordinary` for the latter, including independent builds, CPU/GPU correctness checks, numerical parity, and model-quality evaluations. Using Metal, running inference, long duration, or serializing tests inside one process does not require machine-wide exclusivity. Use `exclusive` only for a concrete conflict requiring exclusive execution without thermal gating; serialize your own conflicting operations without reserving the whole Mac when possible. Use `benchmark` for machine-performance measurements such as latency, throughput, resource consumption or profiling (`checkpoints: true` requires `classification: "benchmark"`). Names such as “benchmark” and incidental elapsed-time logging do not determine classification. Latch owns budgets, admission, thermal guards and cooling; agents do not plan them.
 
 ### Retry keys and waiting
 

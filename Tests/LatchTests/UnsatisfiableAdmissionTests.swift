@@ -118,12 +118,12 @@ private func serviceStatus() -> SchedulerService.Status {
 @Test func `the CLI refuses a memory request between the reserve and physical memory before queueing`() throws {
     let physical = MachineCapacity.machine.memoryMiB
     #expect {
-        try Options(arguments: ["schedule", "--memory-mib", String(physical), "--", "true"])
+        try Options(arguments: ["run", "--memory-mib", String(physical), "--", "true"])
     } throws: { error in
         (error as? LatchError)?.exitCode == 64
     }
     let fixture = try Fixture()
-    let child = try fixture.launch(["schedule", "--standalone", "--memory-mib", String(physical), "--", "true"])
+    let child = try fixture.launch(["run", "--standalone", "--memory-mib", String(physical), "--", "true"])
     #expect(try fixture.finish(child) == 64)
     #expect(child.errors.contains("capacity:"))
     #expect(try Scheduler(path: fixture.lockPath).snapshot().tasks.isEmpty)
@@ -160,19 +160,18 @@ private func serviceStatus() -> SchedulerService.Status {
 // MARK: --stall-timeout
 
 @Test func `stall timeout is an optional per job requirement`() throws {
-    #expect(try Options(arguments: ["schedule", "--", "true"]).requirements.stallTimeout == nil)
+    #expect(try Options(arguments: ["run", "--", "true"]).requirements.stallTimeout == nil)
     #expect(
-        try Options(arguments: ["schedule", "--stall-timeout", "30", "--", "true"]).requirements.stallTimeout == 30)
-    #expect(try Options(arguments: ["schedule", "--stall-timeout=0", "--", "true"]).requirements.stallTimeout == 0)
-    #expect(try Options(arguments: ["run", "--stall-timeout", "5", "--", "true"]).requirements.stallTimeout == 5)
-    #expect(try Options(arguments: ["guard", "--stall-timeout", "5"]).requirements.stallTimeout == 5)
+        try Options(arguments: ["run", "--stall-timeout", "30", "--", "true"]).requirements.stallTimeout == 30)
+    #expect(try Options(arguments: ["run", "--stall-timeout=0", "--", "true"]).requirements.stallTimeout == 0)
+    #expect(try Options(arguments: ["benchmark", "--stall-timeout", "5", "--", "true"]).requirements.stallTimeout == 5)
 }
 
 @Test(arguments: [
-    ["schedule", "--stall-timeout", "-1", "--", "true"], ["schedule", "--stall-timeout", "nan", "--", "true"],
-    ["schedule", "--stall-timeout", "soon", "--", "true"],
-    ["schedule", "--stall-timeout", "1", "--stall-timeout", "2", "--", "true"], ["list", "--stall-timeout", "1"],
-    ["schedule", "--stall-timeout"],
+    ["run", "--stall-timeout", "-1", "--", "true"], ["run", "--stall-timeout", "nan", "--", "true"],
+    ["run", "--stall-timeout", "soon", "--", "true"],
+    ["run", "--stall-timeout", "1", "--stall-timeout", "2", "--", "true"], ["list", "--stall-timeout", "1"],
+    ["run", "--stall-timeout"],
 ])
 func `rejects an invalid stall timeout`(arguments: [String]) {
     #expect(throws: LatchError.self) { try Options(arguments: arguments) }
@@ -322,6 +321,7 @@ func `rejects an invalid stall timeout`(arguments: [String]) {
     let id = UUID().uuidString
     let submission = try MCPSubmission([
         "requestKey": "recovered", "name": "recovered", "executable": "/usr/bin/true", "workingDirectory": "/",
+        "classification": "ordinary",
     ])
     try scheduler.transaction { state in
         state.jobs = [DurableJobRecord(id: id, submission: submission)]
