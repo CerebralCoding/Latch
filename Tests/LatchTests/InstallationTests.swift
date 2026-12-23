@@ -157,6 +157,7 @@ private final class InstallationFixture {
     #expect(output.contains("Latch \(BuildIdentity.version)"))
     #expect(output.contains("Copyright © 2026 Sebastian Christiansen"))
     #expect(output.contains("mail@cerebralcoding.com"))
+    #expect(output.contains("https://ko-fi.com/cerebralcoding"))
     #expect(output.contains("https://github.com/sponsors/CerebralCoding"))
     #expect(child.errors.isEmpty)
 }

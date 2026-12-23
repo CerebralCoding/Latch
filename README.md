@@ -456,7 +456,7 @@ After execution starts, `run` and `schedule` return the command's own status, wh
 
 ## Support
 
-If Latch helps you get reliable measurements or coordinate your agents, please [sponsor me on GitHub](https://github.com/sponsors/CerebralCoding). Your support helps me keep developing and maintaining it.
+If Latch helps you get reliable measurements or coordinate your agents, you can support its development on [Ko-fi](https://ko-fi.com/cerebralcoding) or [GitHub Sponsors](https://github.com/sponsors/CerebralCoding).
 
 ## Contributing
 

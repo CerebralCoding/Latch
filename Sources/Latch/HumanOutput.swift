@@ -12,7 +12,8 @@ enum HumanOutput {
         Contact: mail@cerebralcoding.com
         Source: https://github.com/CerebralCoding/Latch
 
-        If Latch helps your work, consider sponsoring its development:
+        If Latch helps your work, consider supporting its development on Ko-fi or GitHub Sponsors.
+        https://ko-fi.com/cerebralcoding
         https://github.com/sponsors/CerebralCoding
         """
 
