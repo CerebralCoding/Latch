@@ -34,13 +34,30 @@ enum SchedulerService {
         return pid
     }
 
+    static func latestCompletedJobAt(in state: SchedulerState) -> Date? {
+        state.jobs.lazy.filter(\.complete).map(\.updatedAt).max()
+    }
+
+    static func samplingOptions(
+        for state: SchedulerState, sawActiveWork: Bool, previousCompletedAt: Date?
+    ) -> NativeSensors.SamplingOptions {
+        let completedAt = latestCompletedJobAt(in: state)
+        let resetBaseline = (sawActiveWork && !state.hasActiveWork) || completedAt != previousCompletedAt
+        return NativeSensors.SamplingOptions(reuseBaseline: !resetBaseline)
+    }
+
+    static func shouldResetBaselineAfterRefresh(after: SchedulerState, previousCompletedAt: Date?) -> Bool {
+        after.sensorError != nil || latestCompletedJobAt(in: after) != previousCompletedAt
+    }
+
     static func run(path: String) throws {
         var sensors: NativeSensors?
+        var samplingOptions = NativeSensors.SamplingOptions()
         let scheduler = try Scheduler(path: path) {
             if sensors == nil {
                 sensors = NativeSensors()
             }
-            return try sensors!.read()
+            return try sensors!.read(options: samplingOptions)
         }
         let lock = try FileLatch(path: scheduler.directory.appendingPathComponent("service.lock").path)
         do { try lock.acquire(shared: false, timeout: 0) } catch let error as LatchError where error.exitCode == 75 {
@@ -58,10 +75,13 @@ enum SchedulerService {
                 .resolvingSymlinksInPath()
             let watcher = try QueueWatcher(directory: scheduler.directory.path)
             var cadence = SensorCadence()
+            var sawActiveWork = false
+            var lastCompletedAt: Date?
             try scheduler.transaction {
                 $0.resetCooldowns()
                 $0.sensors = nil
                 $0.lastSensorAttempt = nil
+                lastCompletedAt = Self.latestCompletedJobAt(in: $0)
             }
             let status = Status(
                 running: true, pid: getpid(), path: path, serviceRevision: BuildIdentity.serviceRevision)
@@ -72,9 +92,24 @@ enum SchedulerService {
                 try jobs.recover(executable: executable)
                 let state = try scheduler.snapshot()
                 scheduler.observeActivity(state)
+                if state.hasActiveWork {
+                    sawActiveWork = true
+                }
                 if cadence.delay(now: ProcessInfo.processInfo.systemUptime) == 0 {
+                    let options = Self.samplingOptions(
+                        for: state, sawActiveWork: sawActiveWork, previousCompletedAt: lastCompletedAt)
+                    if !options.reuseBaseline {
+                        sensors?.resetBaseline()
+                    }
+                    samplingOptions = options
                     cadence.startedAt = ProcessInfo.processInfo.systemUptime
                     try scheduler.refreshSensors(minimumInterval: 0)
+                    let after = (try? scheduler.snapshot()) ?? state
+                    if Self.shouldResetBaselineAfterRefresh(after: after, previousCompletedAt: lastCompletedAt) {
+                        sensors?.resetBaseline()
+                    }
+                    sawActiveWork = state.hasActiveWork || after.hasActiveWork
+                    lastCompletedAt = Self.latestCompletedJobAt(in: after)
                 }
                 watcher.wait(
                     seconds: max(0.05, cadence.delay(now: ProcessInfo.processInfo.systemUptime)),

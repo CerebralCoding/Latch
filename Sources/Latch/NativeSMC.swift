@@ -55,8 +55,14 @@ final class NativeSMC {
     deinit { IOServiceClose(connection) }
 
     func temperatures() -> (cpu: Double?, gpu: Double?) {
+        Self.hottestTemperatures(cpuKeys: cpuKeys, gpuKeys: gpuKeys) { try? temperature($0) }
+    }
+
+    static func hottestTemperatures(
+        cpuKeys: [UInt32], gpuKeys: [UInt32], read: (UInt32) -> Double?
+    ) -> (cpu: Double?, gpu: Double?) {
         // Use the hottest valid sensor in each family, rather than hiding hot spots in an average.
-        (cpuKeys.compactMap { try? temperature($0) }.max(), gpuKeys.compactMap { try? temperature($0) }.max())
+        (cpuKeys.compactMap(read).max(), gpuKeys.compactMap(read).max())
     }
 
     static func decodeTemperature(_ bytes: [UInt8], type: UInt32) -> Double? {

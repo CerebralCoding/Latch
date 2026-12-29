@@ -49,6 +49,144 @@ private func coolSensors(at uptime: Double) -> SensorSnapshot {
     #expect(NativeSMC.decodeTemperature([40], type: NativeSMC.key("sp78")) == nil)
 }
 
+@Test func `full SMC scans catch fifth-sensor spikes before benchmark admission`() {
+    let cpuKeys: [UInt32] = (0..<5).map { 0x5470_3030 + $0 }
+    let gpuKeys: [UInt32] = [0x5467_3030]
+    func snapshot(at uptime: Double, readings: [UInt32: Double]) -> SensorSnapshot {
+        let temps = NativeSMC.hottestTemperatures(cpuKeys: cpuKeys, gpuKeys: gpuKeys) { readings[$0] }
+        var snap = coolSensors(at: uptime)
+        snap.cpuTemperature = temps.cpu
+        snap.gpuTemperature = temps.gpu
+        return snap
+    }
+    func recordWithHistory(_ sample: SensorSnapshot, history: inout ColdHistory, state: inout SchedulerState) {
+        state.record(sample)
+        history.observe(sample, state: &state)
+    }
+
+    var readings: [UInt32: Double] = [
+        cpuKeys[0]: 35, cpuKeys[1]: 35, cpuKeys[2]: 35, cpuKeys[3]: 35, cpuKeys[4]: 30,
+        gpuKeys[0]: 32,
+    ]
+
+    // Case 1: --cooldown 0 must not admit when a fifth CPU sensor rises to 56C on the last idle tick.
+    var zeroCooldownState = SchedulerState()
+    for tick in 0..<10 {
+        zeroCooldownState.record(snapshot(at: 100 + Double(tick), readings: readings))
+    }
+    readings[cpuKeys[4]] = 56
+    zeroCooldownState.record(snapshot(at: 110, readings: readings))
+    let zeroGuard = TemperatureGuard(maxCPU: 50, maxGPU: 50, cooldown: 0)
+    let zeroTask = ScheduledTask(
+        id: UUID().uuidString, name: "bench-zero", pid: getpid(), arguments: [],
+        requirements: TaskRequirements(measurement: true, temperatureGuard: zeroGuard))
+    zeroCooldownState.tasks = [zeroTask]
+    #expect(zeroCooldownState.sensors?.cpuTemperature == 56)
+    #expect(
+        SchedulingPolicy.reason(for: zeroCooldownState.tasks[0], in: zeroCooldownState, now: 110)?
+            .contains("temperature guard") == true)
+
+    // Case 2a (control): without the fifth-sensor spike, ColdHistory credits prior idle readings.
+    readings[cpuKeys[4]] = 30
+    var controlHistory = ColdHistory()
+    var controlState = SchedulerState()
+    for tick in 0...10 {
+        recordWithHistory(
+            snapshot(at: 200 + Double(tick), readings: readings), history: &controlHistory, state: &controlState)
+    }
+    let controlTask = ScheduledTask(
+        id: UUID().uuidString, name: "bench-control", pid: getpid(), arguments: [],
+        requirements: TaskRequirements(measurement: true, temperatureGuard: TemperatureGuard()),
+        queuedUptime: 211)
+    controlState.tasks = [controlTask]
+    recordWithHistory(snapshot(at: 211, readings: readings), history: &controlHistory, state: &controlState)
+    #expect(controlState.tasks[0].coolSince == 200)
+    #expect(SchedulingPolicy.reason(for: controlState.tasks[0], in: controlState, now: 211) == nil)
+
+    // Case 2b (spike): a 56C fifth-sensor spike on the last idle tick restarts ColdHistory at 211
+    // even if the sensor cools back to 30C before the next scan.
+    var spikeHistory = ColdHistory()
+    var spikeState = SchedulerState()
+    for tick in 0..<10 {
+        recordWithHistory(
+            snapshot(at: 200 + Double(tick), readings: readings), history: &spikeHistory, state: &spikeState)
+    }
+    readings[cpuKeys[4]] = 56
+    recordWithHistory(snapshot(at: 210, readings: readings), history: &spikeHistory, state: &spikeState)
+    let spikeTask = ScheduledTask(
+        id: UUID().uuidString, name: "bench-spike", pid: getpid(), arguments: [],
+        requirements: TaskRequirements(measurement: true, temperatureGuard: TemperatureGuard()),
+        queuedUptime: 211)
+    spikeState.tasks = [spikeTask]
+    readings[cpuKeys[4]] = 30
+    recordWithHistory(snapshot(at: 211, readings: readings), history: &spikeHistory, state: &spikeState)
+    #expect(spikeState.tasks[0].coolSince == 211)
+    #expect(
+        SchedulingPolicy.reason(for: spikeState.tasks[0], in: spikeState, now: 211)
+            == "waiting for 10.0 seconds below temperature limits")
+}
+
+@Test func `service sampling options reuse counters while idle and reset across job completions`() throws {
+    var state = SchedulerState()
+
+    let idle = SchedulerService.samplingOptions(for: state, sawActiveWork: false, previousCompletedAt: nil)
+    #expect(idle.reuseBaseline == true)
+
+    let unguardedQueued = ScheduledTask(
+        id: UUID().uuidString, name: "ordinary", pid: getpid(), arguments: [],
+        requirements: TaskRequirements(mode: .batch))
+    state.tasks = [unguardedQueued]
+    let queuedPlan = SchedulerService.samplingOptions(for: state, sawActiveWork: false, previousCompletedAt: nil)
+    #expect(queuedPlan.reuseBaseline == true)
+
+    state.tasks[0].state = .running
+    let runningPlan = SchedulerService.samplingOptions(
+        for: state, sawActiveWork: true, previousCompletedAt: nil)
+    #expect(runningPlan.reuseBaseline == true)
+
+    // Ending active work forces a fresh baseline so post-completion samples never overlap the finished job.
+    state.tasks = []
+    let endedPlan = SchedulerService.samplingOptions(for: state, sawActiveWork: true, previousCompletedAt: nil)
+    #expect(endedPlan.reuseBaseline == false)
+
+    let submission = try MCPSubmission([
+        "requestKey": "done", "name": "done", "executable": "/usr/bin/true",
+        "workingDirectory": "/", "classification": "ordinary",
+    ])
+    state.jobs = [DurableJobRecord(id: UUID().uuidString, submission: submission, state: "completed", complete: true)]
+    let completedPlan = SchedulerService.samplingOptions(for: state, sawActiveWork: false, previousCompletedAt: nil)
+    #expect(completedPlan.reuseBaseline == false)
+
+    #expect(SchedulerService.shouldResetBaselineAfterRefresh(after: state, previousCompletedAt: nil) == true)
+    let completedAt = SchedulerService.latestCompletedJobAt(in: state)
+    #expect(SchedulerService.shouldResetBaselineAfterRefresh(after: state, previousCompletedAt: completedAt) == false)
+    state.sensorError = "read failed"
+    #expect(SchedulerService.shouldResetBaselineAfterRefresh(after: state, previousCompletedAt: completedAt) == true)
+}
+
+@Test func `native sensors continuous reuse advances without sleeping and reset restores fresh window`() throws {
+    let sensors = NativeSensors()
+    let options = NativeSensors.SamplingOptions(reuseBaseline: true)
+    let first = try sensors.read(options: options)
+    Thread.sleep(forTimeInterval: 0.25)
+    let beforeReuseRead = ProcessInfo.processInfo.systemUptime
+    let second = try sensors.read(options: options)
+    let reuseDuration = ProcessInfo.processInfo.systemUptime - beforeReuseRead
+    #expect(second.uptime > first.uptime)
+    #expect(second.cpuCores == first.cpuCores)
+    #expect((0...1).contains(second.cpuActive))
+    #expect(reuseDuration < 0.19)
+
+    sensors.resetBaseline()
+    // Sleep past minimumDeltaSeconds so only an actually cleared baseline forces the 0.2s fresh window.
+    Thread.sleep(forTimeInterval: 0.25)
+    let beforeResetRead = ProcessInfo.processInfo.systemUptime
+    let third = try sensors.read(options: options)
+    let resetDuration = ProcessInfo.processInfo.systemUptime - beforeResetRead
+    #expect(third.uptime > second.uptime)
+    #expect(resetDuration >= 0.19)
+}
+
 @Test func `service and benchmark options validate temperature limits`() throws {
     let options = try Options(arguments: [
         "benchmark", "--max-cpu-temp", "48", "--max-gpu-temp", "49", "--cooldown", "3.5", "--timeout",
