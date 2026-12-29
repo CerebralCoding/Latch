@@ -3,9 +3,24 @@ import Foundation
 import IOKit
 
 final class NativeSensors {
+    struct SamplingOptions {
+        var reuseBaseline = false
+        var fullTemperatureSweep = true
+    }
+
+    private struct Endpoint {
+        let cpu: [[UInt32]]
+        let disk: UInt64?
+        let report: CFDictionary?
+        let uptime: Double
+    }
+
+    private static let minimumDeltaSeconds = 0.2
+
     private let report: NativeIOReport?
     private let temperatures: NativeSMC?
     private var initializationErrors: [String] = []
+    private var baseline: Endpoint?
 
     init() {
         do { report = try NativeIOReport() } catch {
@@ -22,29 +37,39 @@ final class NativeSensors {
         try NativeSensors().read()
     }
 
-    func read() throws -> SensorSnapshot {
+    func resetBaseline() {
+        baseline = nil
+    }
+
+    func read(options: SamplingOptions = SamplingOptions()) throws -> SensorSnapshot {
         var unavailable = initializationErrors
-        let firstCPU = try Self.cpuTicks()
-        let firstDisk = Self.diskBytes()
-        let firstReport = report?.sample()
-        let started = ProcessInfo.processInfo.systemUptime
-        Thread.sleep(forTimeInterval: 0.2)
-        let secondCPU = try Self.cpuTicks()
-        let secondDisk = Self.diskBytes()
-        let secondReport = report?.sample()
-        let now = ProcessInfo.processInfo.systemUptime
-        let elapsed = now - started
-        let activities = zip(firstCPU, secondCPU).map { first, second in
-            let delta = zip(first, second).map { $1 &- $0 }
+        let nowBefore = ProcessInfo.processInfo.systemUptime
+        let first: Endpoint
+        if options.reuseBaseline, let previous = baseline,
+            nowBefore - previous.uptime >= Self.minimumDeltaSeconds,
+            nowBefore - previous.uptime <= SchedulingPolicy.maximumSampleAge
+        {
+            first = previous
+        } else {
+            first = try captureEndpoint()
+            Thread.sleep(forTimeInterval: Self.minimumDeltaSeconds)
+        }
+        let second = try captureEndpoint()
+
+        let now = second.uptime
+        let elapsed = now - first.uptime
+        let activities = zip(first.cpu, second.cpu).map { start, end in
+            let delta = zip(start, end).map { $1 &- $0 }
             let total = delta.reduce(UInt64(0)) { $0 + UInt64($1) }
             return total > 0 ? Double(total - UInt64(delta[Int(CPU_STATE_IDLE)])) / Double(total) : 0
         }
-        guard !activities.isEmpty, activities.count == firstCPU.count,
-            firstCPU.count == secondCPU.count, elapsed > 0
+        guard !activities.isEmpty, activities.count == first.cpu.count,
+            first.cpu.count == second.cpu.count, elapsed > 0
         else {
             throw LatchError("CPU sampling failed", exitCode: 74)
         }
-        let accelerator = report?.activity(from: firstReport, to: secondReport, seconds: elapsed)
+        baseline = options.reuseBaseline ? second : nil
+        let accelerator = report?.activity(from: first.report, to: second.report, seconds: elapsed)
         if accelerator?.cpuWatts == nil {
             unavailable.append("CPU power")
         }
@@ -58,14 +83,18 @@ final class NativeSensors {
             unavailable.append("ANE power")
         }
         let disk: Double?
-        if let firstDisk, let secondDisk, secondDisk >= firstDisk {
+        if let firstDisk = first.disk, let secondDisk = second.disk, secondDisk >= firstDisk {
             disk = Double(secondDisk - firstDisk) / elapsed
         } else {
             disk = nil
             unavailable.append("disk I/O")
         }
         let memory = try Self.availableMemory()
-        let temperature = temperatures?.temperatures()
+        let cpuActive = activities.reduce(0, +) / Double(activities.count)
+        let busiestCore = activities.max() ?? 0
+        let activeLoad = cpuActive > 0.05 || busiestCore > 0.25 || (accelerator?.gpu ?? 0) > 0.05
+        let temperature = temperatures?.temperatures(
+            fullSweep: options.fullTemperatureSweep || activeLoad, now: now)
         if temperature?.cpu == nil {
             unavailable.append("CPU temperature")
         }
@@ -92,8 +121,7 @@ final class NativeSensors {
             }
         return SensorSnapshot(
             sampledAt: Date(), uptime: now, cpuCores: activities.count,
-            cpuActive: activities.reduce(0, +) / Double(activities.count),
-            busiestCore: activities.max() ?? 0, gpuActive: accelerator?.gpu,
+            cpuActive: cpuActive, busiestCore: busiestCore, gpuActive: accelerator?.gpu,
             aneWatts: accelerator?.ane, memoryAvailableMiB: memory,
             memoryTotalMiB: MachineCapacity.machine.memoryMiB,
             memoryPressure: pressureName, thermalState: thermal,
@@ -102,6 +130,13 @@ final class NativeSensors {
             aneActivity: accelerator?.aneActivity,
             cpuWatts: accelerator?.cpuWatts, gpuWatts: accelerator?.gpuWatts,
         )
+    }
+
+    private func captureEndpoint() throws -> Endpoint {
+        let cpu = try Self.cpuTicks()
+        let disk = Self.diskBytes()
+        let ioreport = report?.sample()
+        return Endpoint(cpu: cpu, disk: disk, report: ioreport, uptime: ProcessInfo.processInfo.systemUptime)
     }
 
     private static func cpuTicks() throws -> [[UInt32]] {
