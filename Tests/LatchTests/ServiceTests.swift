@@ -49,7 +49,7 @@ private func coolSensors(at uptime: Double) -> SensorSnapshot {
     #expect(NativeSMC.decodeTemperature([40], type: NativeSMC.key("sp78")) == nil)
 }
 
-@Test func `full SMC temperature scans catch fifth-sensor spikes before zero-cooldown and default-cooldown benchmarks`() {
+@Test func `full SMC scans catch fifth-sensor spikes before benchmark admission`() {
     let cpuKeys: [UInt32] = (0..<5).map { 0x5470_3030 + $0 }
     let gpuKeys: [UInt32] = [0x5467_3030]
     func snapshot(at uptime: Double, readings: [UInt32: Double]) -> SensorSnapshot {
@@ -58,6 +58,10 @@ private func coolSensors(at uptime: Double) -> SensorSnapshot {
         snap.cpuTemperature = temps.cpu
         snap.gpuTemperature = temps.gpu
         return snap
+    }
+    func recordWithHistory(_ sample: SensorSnapshot, history: inout ColdHistory, state: inout SchedulerState) {
+        state.record(sample)
+        history.observe(sample, state: &state)
     }
 
     var readings: [UInt32: Double] = [
@@ -82,24 +86,43 @@ private func coolSensors(at uptime: Double) -> SensorSnapshot {
         SchedulingPolicy.reason(for: zeroCooldownState.tasks[0], in: zeroCooldownState, now: 110)?
             .contains("temperature guard") == true)
 
-    // Case 2: default 10s cooldown must restart ColdHistory on the 56C fifth-sensor spike even if
-    // the sensor cools back to 30C before the next scan after the benchmark arrives.
+    // Case 2a (control): without the fifth-sensor spike, ColdHistory credits prior idle readings.
     readings[cpuKeys[4]] = 30
-    var defaultCooldownState = SchedulerState()
+    var controlHistory = ColdHistory()
+    var controlState = SchedulerState()
+    for tick in 0...10 {
+        recordWithHistory(
+            snapshot(at: 200 + Double(tick), readings: readings), history: &controlHistory, state: &controlState)
+    }
+    let controlTask = ScheduledTask(
+        id: UUID().uuidString, name: "bench-control", pid: getpid(), arguments: [],
+        requirements: TaskRequirements(measurement: true, temperatureGuard: TemperatureGuard()),
+        queuedUptime: 211)
+    controlState.tasks = [controlTask]
+    recordWithHistory(snapshot(at: 211, readings: readings), history: &controlHistory, state: &controlState)
+    #expect(controlState.tasks[0].coolSince == 200)
+    #expect(SchedulingPolicy.reason(for: controlState.tasks[0], in: controlState, now: 211) == nil)
+
+    // Case 2b (spike): a 56C fifth-sensor spike on the last idle tick restarts ColdHistory at 211
+    // even if the sensor cools back to 30C before the next scan.
+    var spikeHistory = ColdHistory()
+    var spikeState = SchedulerState()
     for tick in 0..<10 {
-        defaultCooldownState.record(snapshot(at: 200 + Double(tick), readings: readings))
+        recordWithHistory(
+            snapshot(at: 200 + Double(tick), readings: readings), history: &spikeHistory, state: &spikeState)
     }
     readings[cpuKeys[4]] = 56
-    defaultCooldownState.record(snapshot(at: 210, readings: readings))
-    let defaultTask = ScheduledTask(
-        id: UUID().uuidString, name: "bench-default", pid: getpid(), arguments: [],
-        requirements: TaskRequirements(measurement: true, temperatureGuard: TemperatureGuard()))
-    defaultCooldownState.tasks = [defaultTask]
+    recordWithHistory(snapshot(at: 210, readings: readings), history: &spikeHistory, state: &spikeState)
+    let spikeTask = ScheduledTask(
+        id: UUID().uuidString, name: "bench-spike", pid: getpid(), arguments: [],
+        requirements: TaskRequirements(measurement: true, temperatureGuard: TemperatureGuard()),
+        queuedUptime: 211)
+    spikeState.tasks = [spikeTask]
     readings[cpuKeys[4]] = 30
-    defaultCooldownState.record(snapshot(at: 211, readings: readings))
-    #expect(defaultCooldownState.tasks[0].coolSince == 211)
+    recordWithHistory(snapshot(at: 211, readings: readings), history: &spikeHistory, state: &spikeState)
+    #expect(spikeState.tasks[0].coolSince == 211)
     #expect(
-        SchedulingPolicy.reason(for: defaultCooldownState.tasks[0], in: defaultCooldownState, now: 211)
+        SchedulingPolicy.reason(for: spikeState.tasks[0], in: spikeState, now: 211)
             == "waiting for 10.0 seconds below temperature limits")
 }
 
