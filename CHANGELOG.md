@@ -2,6 +2,14 @@
 
 Versions before 0.17.0 describe development milestones. Changes made while a version remained unchanged are grouped under that version.
 
+## 0.25.0
+
+Latch now uses less CPU while idle. The scheduler reuses activity counters between polls and still checks every CPU and GPU temperature sensor once per second.
+
+On Sam’s M5 Ultra with 242 temperature sensors, idle CPU time fell from 77.9 to 42.6 ms per second compared with 0.23.0, a 45% reduction. Timer wakeups fell from two per second to one.
+
+Thanks to Sam Reed ([@STRML](https://github.com/STRML)) for profiling the scheduler, implementing the optimization, and adding regression tests that protect benchmark cooldowns in [#7](https://github.com/CerebralCoding/Latch/pull/7).
+
 ## 0.24.0
 
 - **`latch run` now allows concurrent work.** Use `latch run --exclusive` to keep other jobs out and `latch benchmark` for controlled measurements. These commands replace `schedule` and `guard`.
