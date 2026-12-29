@@ -49,198 +49,65 @@ private func coolSensors(at uptime: Double) -> SensorSnapshot {
     #expect(NativeSMC.decodeTemperature([40], type: NativeSMC.key("sp78")) == nil)
 }
 
-@Test func `SMC temperature cache tracks hotspots and resweeps on spikes, expiry, dropouts, or missing sensors`() {
-    let cpuKeys: [UInt32] = (0..<20).map { 0x5470_3030 + $0 }
-    let gpuKeys: [UInt32] = (0..<40).map { 0x5467_3030 + $0 }
-    var values: [UInt32: Double] = [:]
-    for (index, key) in cpuKeys.enumerated() { values[key] = 30.0 + Double(index) * 0.25 }
-    for (index, key) in gpuKeys.enumerated() { values[key] = 28.0 + Double(index) * 0.1 }
-    var reads = 0
-    func read(_ key: UInt32) -> Double? {
-        reads += 1
-        return values[key]
+@Test func `full SMC temperature scans catch fifth-sensor spikes before zero-cooldown and default-cooldown benchmarks`() {
+    let cpuKeys: [UInt32] = (0..<5).map { 0x5470_3030 + $0 }
+    let gpuKeys: [UInt32] = [0x5467_3030]
+    func snapshot(at uptime: Double, readings: [UInt32: Double]) -> SensorSnapshot {
+        let temps = NativeSMC.hottestTemperatures(cpuKeys: cpuKeys, gpuKeys: gpuKeys) { readings[$0] }
+        var snap = coolSensors(at: uptime)
+        snap.cpuTemperature = temps.cpu
+        snap.gpuTemperature = temps.gpu
+        return snap
     }
 
-    var cache = SMCTemperatureCache()
+    var readings: [UInt32: Double] = [
+        cpuKeys[0]: 35, cpuKeys[1]: 35, cpuKeys[2]: 35, cpuKeys[3]: 35, cpuKeys[4]: 30,
+        gpuKeys[0]: 32,
+    ]
 
-    let first = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 100, read: read)
-    #expect(reads == 60)
-    #expect(first.cpu == 34.75)
-    #expect(first.gpu == 31.9)
+    // Case 1: --cooldown 0 must not admit when a fifth CPU sensor rises to 56C on the last idle tick.
+    var zeroCooldownState = SchedulerState()
+    for tick in 0..<10 {
+        zeroCooldownState.record(snapshot(at: 100 + Double(tick), readings: readings))
+    }
+    readings[cpuKeys[4]] = 56
+    zeroCooldownState.record(snapshot(at: 110, readings: readings))
+    let zeroGuard = TemperatureGuard(maxCPU: 50, maxGPU: 50, cooldown: 0)
+    let zeroTask = ScheduledTask(
+        id: UUID().uuidString, name: "bench-zero", pid: getpid(), arguments: [],
+        requirements: TaskRequirements(measurement: true, temperatureGuard: zeroGuard))
+    zeroCooldownState.tasks = [zeroTask]
+    #expect(zeroCooldownState.sensors?.cpuTemperature == 56)
+    #expect(
+        SchedulingPolicy.reason(for: zeroCooldownState.tasks[0], in: zeroCooldownState, now: 110)?
+            .contains("temperature guard") == true)
 
-    reads = 0
-    let fast = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 101, read: read)
-    #expect(reads == 8)
-    #expect(fast.cpu == 34.75)
-    #expect(fast.gpu == 31.9)
-
-    values[cpuKeys[19]] = 36.65
-    reads = 0
-    let subThresholdCPU = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 101.5, read: read)
-    #expect(reads == 8)
-    #expect(subThresholdCPU.cpu == 36.65)
-
-    values[cpuKeys[19]] = 36.75
-    values[cpuKeys[0]] = 42.5
-    reads = 0
-    let cpuSpiked = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 102, read: read)
-    #expect(reads == 8 + 60)
-    #expect(cpuSpiked.cpu == 42.5)
-
-    reads = 0
-    let tracked = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 103, read: read)
-    #expect(reads == 8)
-    #expect(tracked.cpu == 42.5)
-
-    values[gpuKeys[39]] = 33.8
-    reads = 0
-    _ = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 103.5, read: read)
-    #expect(reads == 8)
-
-    values[gpuKeys[39]] = 33.9
-    values[gpuKeys[0]] = 51.0
-    reads = 0
-    let gpuSpiked = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 104, read: read)
-    #expect(reads == 8 + 60)
-    #expect(gpuSpiked.gpu == 51.0)
-
-    reads = 0
-    _ = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 109, read: read)
-    #expect(reads == 60)
-
-    reads = 0
-    _ = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: true, now: 110, read: read)
-    #expect(reads == 60)
-
-    reads = 0
-    _ = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 50, read: read)
-    #expect(reads == 60)
-
-    for key in [cpuKeys[0], cpuKeys[19], cpuKeys[18], cpuKeys[17]] { values.removeValue(forKey: key) }
-    reads = 0
-    let recoveredCPU = cache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 51, read: read)
-    #expect(reads == 8 + 60)
-    #expect(recoveredCPU.cpu == 34.0)
-
-    var gpuMissingValues: [UInt32: Double] = [:]
-    for (index, key) in cpuKeys.enumerated() { gpuMissingValues[key] = 30.0 + Double(index) * 0.25 }
-    for (index, key) in gpuKeys.enumerated() { gpuMissingValues[key] = 28.0 + Double(index) * 0.1 }
-    var gpuMissingCache = SMCTemperatureCache()
-    _ = gpuMissingCache.sample(
-        cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 100, read: { gpuMissingValues[$0] })
-    for key in [gpuKeys[39], gpuKeys[38], gpuKeys[37], gpuKeys[36]] { gpuMissingValues.removeValue(forKey: key) }
-    reads = 0
-    let recoveredGPU = gpuMissingCache.sample(
-        cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 101,
-        read: {
-            reads += 1
-            return gpuMissingValues[$0]
-        })
-    #expect(reads == 8 + 60)
-    #expect(recoveredGPU.gpu == 31.5)
-
-    // Asymmetric sensor families still cache when one family exceeds hotKeyCount.
-    let smallCPU = Array(cpuKeys.prefix(2))
-    let largeGPU = Array(gpuKeys.prefix(12))
-    var asymValues: [UInt32: Double] = [:]
-    for (index, key) in smallCPU.enumerated() { asymValues[key] = 30.0 + Double(index) }
-    for (index, key) in largeGPU.enumerated() { asymValues[key] = 28.0 + Double(index) }
-    var asymCache = SMCTemperatureCache()
-    reads = 0
-    _ = asymCache.sample(
-        cpuKeys: smallCPU, gpuKeys: largeGPU, fullSweep: false, now: 10,
-        read: {
-            reads += 1
-            return asymValues[$0]
-        })
-    #expect(reads == 14)
-    reads = 0
-    _ = asymCache.sample(
-        cpuKeys: smallCPU, gpuKeys: largeGPU, fullSweep: false, now: 11,
-        read: {
-            reads += 1
-            return asymValues[$0]
-        })
-    #expect(reads == 6)
-
-    // Partial sweep dropout must not pin a degraded hot-key subset once keys recover.
-    var dropoutCache = SMCTemperatureCache()
-    var dropoutValues: [UInt32: Double] = [cpuKeys[0]: 30.0]
-    for (index, key) in gpuKeys.enumerated() { dropoutValues[key] = 28.0 + Double(index) * 0.1 }
-    reads = 0
-    let partial = dropoutCache.sample(
-        cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 200,
-        read: {
-            reads += 1
-            return dropoutValues[$0]
-        })
-    #expect(reads == 60)
-    #expect(partial.cpu == 30.0)
-    for (index, key) in cpuKeys.enumerated() { dropoutValues[key] = 30.0 + Double(index) }
-    dropoutValues[cpuKeys[19]] = 85.0
-    reads = 0
-    let afterRecovery = dropoutCache.sample(
-        cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 201,
-        read: {
-            reads += 1
-            return dropoutValues[$0]
-        })
-    #expect(reads == 60)
-    #expect(afterRecovery.cpu == 85.0)
-
-    // Mid-uptime dropout below peak valid count (20 -> 19) must force a resweep on the next tick.
-    dropoutValues.removeValue(forKey: cpuKeys[18])
-    reads = 0
-    _ = dropoutCache.sample(
-        cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 206,
-        read: {
-            reads += 1
-            return dropoutValues[$0]
-        })
-    #expect(reads == 60)
-    dropoutValues[cpuKeys[18]] = 91.0
-    reads = 0
-    let afterMidDropout = dropoutCache.sample(
-        cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 207,
-        read: {
-            reads += 1
-            return dropoutValues[$0]
-        })
-    #expect(reads == 60)
-    #expect(afterMidDropout.cpu == 91.0)
-
-    // GPU partial sweep dropout must also trigger an immediate resweep on recovery.
-    var gpuDropoutCache = SMCTemperatureCache()
-    var gpuDropoutValues: [UInt32: Double] = [gpuKeys[0]: 28.0]
-    for (index, key) in cpuKeys.enumerated() { gpuDropoutValues[key] = 30.0 + Double(index) * 0.25 }
-    reads = 0
-    let gpuPartial = gpuDropoutCache.sample(
-        cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 300,
-        read: {
-            reads += 1
-            return gpuDropoutValues[$0]
-        })
-    #expect(reads == 60)
-    #expect(gpuPartial.gpu == 28.0)
-    for (index, key) in gpuKeys.enumerated() { gpuDropoutValues[key] = 28.0 + Double(index) }
-    gpuDropoutValues[gpuKeys[39]] = 84.0
-    reads = 0
-    let gpuAfterRecovery = gpuDropoutCache.sample(
-        cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: false, now: 301,
-        read: {
-            reads += 1
-            return gpuDropoutValues[$0]
-        })
-    #expect(reads == 60)
-    #expect(gpuAfterRecovery.gpu == 84.0)
+    // Case 2: default 10s cooldown must restart ColdHistory on the 56C fifth-sensor spike even if
+    // the sensor cools back to 30C before the next scan after the benchmark arrives.
+    readings[cpuKeys[4]] = 30
+    var defaultCooldownState = SchedulerState()
+    for tick in 0..<10 {
+        defaultCooldownState.record(snapshot(at: 200 + Double(tick), readings: readings))
+    }
+    readings[cpuKeys[4]] = 56
+    defaultCooldownState.record(snapshot(at: 210, readings: readings))
+    let defaultTask = ScheduledTask(
+        id: UUID().uuidString, name: "bench-default", pid: getpid(), arguments: [],
+        requirements: TaskRequirements(measurement: true, temperatureGuard: TemperatureGuard()))
+    defaultCooldownState.tasks = [defaultTask]
+    readings[cpuKeys[4]] = 30
+    defaultCooldownState.record(snapshot(at: 211, readings: readings))
+    #expect(defaultCooldownState.tasks[0].coolSince == 211)
+    #expect(
+        SchedulingPolicy.reason(for: defaultCooldownState.tasks[0], in: defaultCooldownState, now: 211)
+            == "waiting for 10.0 seconds below temperature limits")
 }
 
-@Test func `service sampling options keep full sweeps under work and reset across job completions`() throws {
+@Test func `service sampling options reuse counters while idle and reset across job completions`() throws {
     var state = SchedulerState()
 
     let idle = SchedulerService.samplingOptions(for: state, sawActiveWork: false, previousCompletedAt: nil)
     #expect(idle.reuseBaseline == true)
-    #expect(idle.fullTemperatureSweep == false)
 
     let unguardedQueued = ScheduledTask(
         id: UUID().uuidString, name: "ordinary", pid: getpid(), arguments: [],
@@ -248,26 +115,11 @@ private func coolSensors(at uptime: Double) -> SensorSnapshot {
     state.tasks = [unguardedQueued]
     let queuedPlan = SchedulerService.samplingOptions(for: state, sawActiveWork: false, previousCompletedAt: nil)
     #expect(queuedPlan.reuseBaseline == true)
-    #expect(queuedPlan.fullTemperatureSweep == false)
-
-    state.tasks[0].residentMemoryMiB = 512
-    let parkedPlan = SchedulerService.samplingOptions(for: state, sawActiveWork: false, previousCompletedAt: nil)
-    #expect(parkedPlan.reuseBaseline == true)
-    #expect(parkedPlan.fullTemperatureSweep == false)
 
     state.tasks[0].state = .running
-    let unguardedRunningPlan = SchedulerService.samplingOptions(
+    let runningPlan = SchedulerService.samplingOptions(
         for: state, sawActiveWork: true, previousCompletedAt: nil)
-    #expect(unguardedRunningPlan.reuseBaseline == true)
-    #expect(unguardedRunningPlan.fullTemperatureSweep == true)
-
-    let guarded = ScheduledTask(
-        id: UUID().uuidString, name: "bench", pid: getpid(), arguments: [],
-        requirements: TaskRequirements(measurement: true, temperatureGuard: TemperatureGuard()))
-    state.tasks = [guarded]
-    let guardedPlan = SchedulerService.samplingOptions(for: state, sawActiveWork: false, previousCompletedAt: nil)
-    #expect(guardedPlan.reuseBaseline == true)
-    #expect(guardedPlan.fullTemperatureSweep == true)
+    #expect(runningPlan.reuseBaseline == true)
 
     // Ending active work forces a fresh baseline so post-completion samples never overlap the finished job.
     state.tasks = []
@@ -291,7 +143,7 @@ private func coolSensors(at uptime: Double) -> SensorSnapshot {
 
 @Test func `native sensors continuous reuse advances without sleeping and reset restores fresh window`() throws {
     let sensors = NativeSensors()
-    let options = NativeSensors.SamplingOptions(reuseBaseline: true, fullTemperatureSweep: false)
+    let options = NativeSensors.SamplingOptions(reuseBaseline: true)
     let first = try sensors.read(options: options)
     Thread.sleep(forTimeInterval: 0.25)
     let beforeReuseRead = ProcessInfo.processInfo.systemUptime

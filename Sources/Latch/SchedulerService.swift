@@ -43,10 +43,7 @@ enum SchedulerService {
     ) -> NativeSensors.SamplingOptions {
         let completedAt = latestCompletedJobAt(in: state)
         let resetBaseline = (sawActiveWork && !state.hasActiveWork) || completedAt != previousCompletedAt
-        let hasTemperatureGuard = state.tasks.contains { $0.requirements.temperatureGuard != nil }
-        return NativeSensors.SamplingOptions(
-            reuseBaseline: !resetBaseline,
-            fullTemperatureSweep: hasTemperatureGuard || state.hasActiveWork)
+        return NativeSensors.SamplingOptions(reuseBaseline: !resetBaseline)
     }
 
     static func shouldResetBaselineAfterRefresh(after: SchedulerState, previousCompletedAt: Date?) -> Bool {

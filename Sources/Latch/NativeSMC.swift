@@ -2,72 +2,12 @@ import Darwin
 import Foundation
 import IOKit
 
-/// Tracks the hottest SMC keys from periodic full sweeps so steady-state polls only touch a few sensors.
-struct SMCTemperatureCache {
-    static let fullSweepInterval = 5.0
-    static let hotKeyCount = 4
-    static let resweepDeltaCelsius = 2.0
-
-    private var lastFullSweepUptime: Double?
-    private var cpuHotKeys: [UInt32] = []
-    private var gpuHotKeys: [UInt32] = []
-    private var lastFullCPU: Double?
-    private var lastFullGPU: Double?
-    private var peakValidCPUCount = 0
-    private var peakValidGPUCount = 0
-
-    mutating func sample(
-        cpuKeys: [UInt32], gpuKeys: [UInt32], fullSweep: Bool, now: Double,
-        read: (UInt32) -> Double?
-    ) -> (cpu: Double?, gpu: Double?) {
-        let withinSweepWindow =
-            lastFullSweepUptime.map { now >= $0 && now - $0 < Self.fullSweepInterval } ?? false
-        let smallSensorSet = cpuKeys.count <= Self.hotKeyCount && gpuKeys.count <= Self.hotKeyCount
-        if !fullSweep, withinSweepWindow, !smallSensorSet {
-            let cpu = cpuHotKeys.compactMap(read).max()
-            let gpu = gpuHotKeys.compactMap(read).max()
-            let cpuMissing = !cpuKeys.isEmpty && cpu == nil
-            let gpuMissing = !gpuKeys.isEmpty && gpu == nil
-            let cpuSpiked = cpu.flatMap { value in lastFullCPU.map { value - $0 >= Self.resweepDeltaCelsius } } ?? false
-            let gpuSpiked = gpu.flatMap { value in lastFullGPU.map { value - $0 >= Self.resweepDeltaCelsius } } ?? false
-            if !cpuMissing, !gpuMissing, !cpuSpiked, !gpuSpiked {
-                return (cpu, gpu)
-            }
-        }
-        let cpuReadings = cpuKeys.compactMap { key in read(key).map { (key, $0) } }
-        let gpuReadings = gpuKeys.compactMap { key in read(key).map { (key, $0) } }
-        let cpuDegraded =
-            (cpuReadings.count < cpuKeys.count && cpuReadings.count < Self.hotKeyCount)
-            || cpuReadings.count < peakValidCPUCount
-        let gpuDegraded =
-            (gpuReadings.count < gpuKeys.count && gpuReadings.count < Self.hotKeyCount)
-            || gpuReadings.count < peakValidGPUCount
-        peakValidCPUCount = max(peakValidCPUCount, cpuReadings.count)
-        peakValidGPUCount = max(peakValidGPUCount, gpuReadings.count)
-        cpuHotKeys = Self.hottestKeys(from: cpuReadings, limit: Self.hotKeyCount)
-        gpuHotKeys = Self.hottestKeys(from: gpuReadings, limit: Self.hotKeyCount)
-        lastFullCPU = cpuReadings.map(\.1).max()
-        lastFullGPU = gpuReadings.map(\.1).max()
-        lastFullSweepUptime = (cpuDegraded || gpuDegraded) ? nil : now
-        return (lastFullCPU, lastFullGPU)
-    }
-
-    private static func hottestKeys(from readings: [(UInt32, Double)], limit: Int) -> [UInt32] {
-        Array(
-            readings.sorted { lhs, rhs in
-                if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
-                return lhs.0 < rhs.0
-            }.prefix(limit).map(\.0))
-    }
-}
-
 /// AppleSMC protocol and temperature key families follow macmon (LICENSES/macmon.txt).
 final class NativeSMC {
     private let connection: io_connect_t
     private var keys: [UInt32: [UInt8]] = [:]
     private var cpuKeys: [UInt32] = []
     private var gpuKeys: [UInt32] = []
-    private var sweepCache = SMCTemperatureCache()
 
     init() throws {
         var iterator: io_iterator_t = 0
@@ -114,13 +54,15 @@ final class NativeSMC {
 
     deinit { IOServiceClose(connection) }
 
-    func temperatures(
-        fullSweep: Bool = true, now: Double = ProcessInfo.processInfo.systemUptime
+    func temperatures() -> (cpu: Double?, gpu: Double?) {
+        Self.hottestTemperatures(cpuKeys: cpuKeys, gpuKeys: gpuKeys) { try? temperature($0) }
+    }
+
+    static func hottestTemperatures(
+        cpuKeys: [UInt32], gpuKeys: [UInt32], read: (UInt32) -> Double?
     ) -> (cpu: Double?, gpu: Double?) {
         // Use the hottest valid sensor in each family, rather than hiding hot spots in an average.
-        sweepCache.sample(cpuKeys: cpuKeys, gpuKeys: gpuKeys, fullSweep: fullSweep, now: now) { key in
-            try? temperature(key)
-        }
+        (cpuKeys.compactMap(read).max(), gpuKeys.compactMap(read).max())
     }
 
     static func decodeTemperature(_ bytes: [UInt8], type: UInt32) -> Double? {

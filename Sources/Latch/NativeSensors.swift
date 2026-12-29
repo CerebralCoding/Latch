@@ -5,7 +5,6 @@ import IOKit
 final class NativeSensors {
     struct SamplingOptions {
         var reuseBaseline = false
-        var fullTemperatureSweep = true
     }
 
     private struct Endpoint {
@@ -92,9 +91,7 @@ final class NativeSensors {
         let memory = try Self.availableMemory()
         let cpuActive = activities.reduce(0, +) / Double(activities.count)
         let busiestCore = activities.max() ?? 0
-        let activeLoad = cpuActive > 0.05 || busiestCore > 0.25 || (accelerator?.gpu ?? 0) > 0.05
-        let temperature = temperatures?.temperatures(
-            fullSweep: options.fullTemperatureSweep || activeLoad, now: now)
+        let temperature = temperatures?.temperatures()
         if temperature?.cpu == nil {
             unavailable.append("CPU temperature")
         }
